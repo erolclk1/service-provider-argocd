@@ -716,7 +716,7 @@ func (p *Provisioner) copyChartPullSecret(ctx context.Context, name string) erro
 		if target.Labels == nil {
 			target.Labels = map[string]string{}
 		}
-		target.Labels[chartPullSecretLabel] = "true"
+		target.Labels[chartPullSecretLabel] = valueTrue
 		target.Type = source.Type
 		target.Data = source.Data
 		return nil
@@ -741,7 +741,7 @@ func (p *Provisioner) pruneChartPullSecrets(ctx context.Context, keep []string) 
 	list := &corev1.SecretList{}
 	if err := p.platformClient.List(ctx, list,
 		client.InNamespace(p.tenantNamespace),
-		client.MatchingLabels{chartPullSecretLabel: "true"},
+		client.MatchingLabels{chartPullSecretLabel: valueTrue},
 	); err != nil {
 		return fmt.Errorf("listing replicated chart pull secrets in namespace %q: %w", p.tenantNamespace, err)
 	}
@@ -813,7 +813,7 @@ func (p *Provisioner) ensureCABundle(ctx context.Context) error {
 		if dst.Labels == nil {
 			dst.Labels = map[string]string{}
 		}
-		dst.Labels[caBundleLabel] = "true"
+		dst.Labels[caBundleLabel] = valueTrue
 		dst.Data = src.Data
 		dst.Type = src.Type
 		return nil
@@ -849,7 +849,7 @@ func (p *Provisioner) RemoveCABundle(ctx context.Context) error {
 	list := &corev1.SecretList{}
 	if err := p.platformClient.List(ctx, list,
 		client.InNamespace(p.tenantNamespace),
-		client.MatchingLabels{caBundleLabel: "true"},
+		client.MatchingLabels{caBundleLabel: valueTrue},
 	); err != nil {
 		return fmt.Errorf("listing CA bundle secrets in tenant namespace %q: %w", p.tenantNamespace, err)
 	}

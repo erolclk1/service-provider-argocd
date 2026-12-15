@@ -103,33 +103,11 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 
 	serviceprovider.StatusProgressing(obj, reasonReconciling, "Reconcile is in progress")
 
-	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, obj.Status.DeprecationNotice, r.now())
-	if errors.Is(err, argocd.ErrVersionNotOffered) {
-		// Invalid user input: report it but do not requeue with an error, since
-		// retrying without a spec change would be futile.
-		msg := fmt.Sprintf("requested version %q is not offered by the provider configuration", obj.Spec.Version)
-		log.Error(fmt.Errorf("rejecting ArgoCD request"), "invalid version requested", "reason", msg)
-		argocd.StatusFailed(obj, reasonInvalidVersion, msg)
-		return ctrl.Result{}, nil
+	decision, stop, err := r.resolveVersion(ctx, obj, pc)
+	if stop {
+		return ctrl.Result{}, err
 	}
-	if err != nil {
-		// Operator error in the ProviderConfig; a ProviderConfig change
-		// triggers a new reconcile, so do not requeue with an error.
-		log.Error(err, "invalid provider configuration")
-		argocd.StatusFailed(obj, reasonInvalidProviderConfig, err.Error())
-		return ctrl.Result{}, nil
-	}
-	obj.Status.DeprecationNotice = decision.Notice
 	version := decision.Version
-
-	if version.Version != obj.Spec.Version {
-		if err := r.updateSpecVersion(ctx, obj, version.Version); err != nil {
-			log.Error(err, "failed to update spec.version", "from", obj.Spec.Version, "to", version.Version)
-			serviceprovider.StatusProgressing(obj, reasonVersionUpdateFailed, err.Error())
-			return ctrl.Result{}, err
-		}
-		log.Info("updated spec.version", "from", obj.Spec.Version, "to", version.Version)
-	}
 
 	if err := validateExposure(obj, clusterCtx.MCPCluster.APIServerEndpoint()); err != nil {
 		// User error: report and stop, do not requeue with an error.
@@ -153,35 +131,8 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 		return ctrl.Result{}, err
 	}
 
-	ready, message, err := provisioner.Ready(ctx)
-	var releaseErr *argocd.ReleaseFailedError
-	if errors.As(err, &releaseErr) {
-		// Flux gave up and rolled back. Report it and keep the CR; recovery
-		// is an operator action. No error, so no hot retry loop: the
-		// framework reconciles again after pollInterval.
-		reason := reasonUpgradeFailed
-		if releaseErr.Install {
-			reason = reasonInstallFailed
-		}
-		log.Info("Flux release failed", "reason", reason, "version", version.Version, "message", releaseErr.Message)
-		argocd.StatusFailed(obj, reason, fmt.Sprintf("release of version %s failed: %s", version.Version, releaseErr.Message))
-		return ctrl.Result{}, nil
-	}
-	if err != nil {
-		log.Error(err, "failed to check readiness")
-		argocd.StatusFailed(obj, reasonReadinessCheckFailed, err.Error())
-		return ctrl.Result{}, err
-	}
-	if !ready {
-		serviceprovider.StatusProgressing(obj, reasonReconciling, message)
-		return ctrl.Result{RequeueAfter: requeueInterval}, nil
-	}
-
-	// Only now that the new version runs is it safe to drop pull secrets the
-	// previous version needed.
-	if err := provisioner.PruneImagePullSecrets(ctx, version); err != nil {
-		log.Error(err, "failed to prune image pull secrets")
-		return ctrl.Result{}, err
+	if res, stop, err := waitForRelease(ctx, provisioner, obj, version); stop {
+		return res, err
 	}
 
 	// Exposure is optional. Without it there is no external endpoint to wait
@@ -195,6 +146,81 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 	// Exposure was requested: publish the endpoint and mark Ready only once it
 	// is actually reachable.
 	return r.reconcileEndpoint(ctx, provisioner, obj, decision)
+}
+
+// resolveVersion applies the version update strategy (argocd.ResolveVersion),
+// stores the deprecation notice in status and writes a changed version back
+// into spec.version. stop is true when the reconcile must end here; err is
+// then the error to return (nil for input errors that are only reported).
+func (r *ArgoCDReconciler) resolveVersion(ctx context.Context, obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig) (argocd.VersionDecision, bool, error) {
+	log := logf.FromContext(ctx)
+
+	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, obj.Status.DeprecationNotice, r.now())
+	if errors.Is(err, argocd.ErrVersionNotOffered) {
+		// Invalid user input: report it but do not requeue with an error, since
+		// retrying without a spec change would be futile.
+		msg := fmt.Sprintf("requested version %q is not offered by the provider configuration", obj.Spec.Version)
+		log.Error(fmt.Errorf("rejecting ArgoCD request"), "invalid version requested", "reason", msg)
+		argocd.StatusFailed(obj, reasonInvalidVersion, msg)
+		return decision, true, nil
+	}
+	if err != nil {
+		// Operator error in the ProviderConfig; a ProviderConfig change
+		// triggers a new reconcile, so do not requeue with an error.
+		log.Error(err, "invalid provider configuration")
+		argocd.StatusFailed(obj, reasonInvalidProviderConfig, err.Error())
+		return decision, true, nil
+	}
+	obj.Status.DeprecationNotice = decision.Notice
+
+	if decision.Version.Version != obj.Spec.Version {
+		if err := r.updateSpecVersion(ctx, obj, decision.Version.Version); err != nil {
+			log.Error(err, "failed to update spec.version", "from", obj.Spec.Version, "to", decision.Version.Version)
+			serviceprovider.StatusProgressing(obj, reasonVersionUpdateFailed, err.Error())
+			return decision, true, err
+		}
+		log.Info("updated spec.version", "from", obj.Spec.Version, "to", decision.Version.Version)
+	}
+	return decision, false, nil
+}
+
+// waitForRelease checks the Flux release. stop is true while it is not ready
+// or has failed; res and err are then what the reconcile returns. Once ready,
+// it prunes the pull secrets the previous version needed.
+func waitForRelease(ctx context.Context, provisioner *argocd.Provisioner, obj *apiv1alpha1.ArgoCD, version apiv1alpha1.ArgoCDVersion) (ctrl.Result, bool, error) {
+	log := logf.FromContext(ctx)
+
+	ready, message, err := provisioner.Ready(ctx)
+	var releaseErr *argocd.ReleaseFailedError
+	if errors.As(err, &releaseErr) {
+		// Flux gave up and rolled back. Report it and keep the CR; recovery
+		// is an operator action. No error, so no hot retry loop: the
+		// framework reconciles again after pollInterval.
+		reason := reasonUpgradeFailed
+		if releaseErr.Install {
+			reason = reasonInstallFailed
+		}
+		log.Info("Flux release failed", "reason", reason, "version", version.Version, "message", releaseErr.Message)
+		argocd.StatusFailed(obj, reason, fmt.Sprintf("release of version %s failed: %s", version.Version, releaseErr.Message))
+		return ctrl.Result{}, true, nil
+	}
+	if err != nil {
+		log.Error(err, "failed to check readiness")
+		argocd.StatusFailed(obj, reasonReadinessCheckFailed, err.Error())
+		return ctrl.Result{}, true, err
+	}
+	if !ready {
+		serviceprovider.StatusProgressing(obj, reasonReconciling, message)
+		return ctrl.Result{RequeueAfter: requeueInterval}, true, nil
+	}
+
+	// Only now that the new version runs is it safe to drop pull secrets the
+	// previous version needed.
+	if err := provisioner.PruneImagePullSecrets(ctx, version); err != nil {
+		log.Error(err, "failed to prune image pull secrets")
+		return ctrl.Result{}, true, err
+	}
+	return ctrl.Result{}, false, nil
 }
 
 // updateSpecVersion writes the resolved version into spec.version. Only that
