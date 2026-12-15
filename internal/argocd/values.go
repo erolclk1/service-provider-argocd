@@ -92,11 +92,12 @@ func ImagePullSecretNames(values *apiextensionsv1.JSON) ([]string, error) {
 // exposure fragment derived from the ArgoCD request and, when a custom CA is provided,
 // injects it into ArgoCD's trusted-certificate configuration. Precedence (lowest to highest):
 //
-//	client values (spec.valuesFrom + spec.values)  <  operator values (ProviderConfig) <  vault plugin fragment  <  exposure fragment  <  CA fragment
+//	client values (spec.valuesFrom + spec.values)  <  operator values (ProviderConfig) <  vault plugin fragment  <  exposure fragment  <  CA fragment  <  deprecation banner
 //
+// banner is the deprecation warning shown in the Argo CD UI; empty means none.
 // clientValues must be pre-resolved by ResolveClientValues before being passed
 // in. A nil result means "no values", which is a valid input for a HelmRelease.
-func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version string) (*apiextensionsv1.JSON, error) {
+func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version, banner string) (*apiextensionsv1.JSON, error) {
 	values := map[string]any{}
 
 	if len(clientValues) > 0 {
@@ -111,7 +112,7 @@ func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]a
 		deepMerge(values, opVals)
 	}
 
-	if err := mergeFragments(values, exposure, caCert, vaultPlugin, version); err != nil {
+	if err := mergeFragments(values, exposure, caCert, vaultPlugin, version, banner); err != nil {
 		return nil, err
 	}
 
@@ -129,7 +130,7 @@ func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]a
 // mergeFragments layers the vault plugin, exposure, and CA fragments onto
 // values in precedence order. It is factored out of buildValues to keep that
 // function's cyclomatic complexity low.
-func mergeFragments(values map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version string) error {
+func mergeFragments(values map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version, banner string) error {
 	if vaultPlugin.enabled {
 		if err := mergeVaultPlugin(values, vaultPlugin, version); err != nil {
 			return err
@@ -148,7 +149,26 @@ func mergeFragments(values map[string]any, exposure ExposureValues, caCert strin
 		deepMerge(values, fragment)
 	}
 
+	if banner != "" {
+		deepMerge(values, bannerFragment(banner))
+	}
+
 	return nil
+}
+
+// bannerFragment shows a permanent banner at the top of the Argo CD UI via the
+// chart's argocd-cm settings. The keys are flat (they contain dots) and are
+// deep-merged, so other configs.cm entries such as "url" are kept.
+func bannerFragment(message string) map[string]any {
+	return map[string]any{
+		"configs": map[string]any{
+			"cm": map[string]any{
+				"ui.bannercontent":   message,
+				"ui.bannerpermanent": "true",
+				"ui.bannerposition":  "top",
+			},
+		},
+	}
 }
 
 // mergeVaultPlugin resolves the ArgoCD Vault Plugin fragment and deep-merges it

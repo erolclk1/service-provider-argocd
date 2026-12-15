@@ -2,9 +2,12 @@ package argocd
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	helmv2 "github.com/fluxcd/helm-controller/api/v2"
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 
 	corev1 "k8s.io/api/core/v1"
@@ -38,7 +41,7 @@ func newSecret(name, namespace string, data map[string][]byte) *corev1.Secret {
 	}
 }
 
-func TestProvisionerReconcileImagePullSecrets_CopiesAndPrunes(t *testing.T) {
+func TestProvisionerReconcileImagePullSecrets_CopiesThenPrunesAfterReady(t *testing.T) {
 	scheme := newTestScheme(t)
 	ctx := context.Background()
 
@@ -79,7 +82,19 @@ func TestProvisionerReconcileImagePullSecrets_CopiesAndPrunes(t *testing.T) {
 		t.Fatalf("expected copied secret data to match source, got %v", copied.Data)
 	}
 
-	// The orphaned, previously-managed secret must be pruned.
+	// Install must keep the old version's secret: a rollback may still need it.
+	if err := mcpClient.Get(ctx, client.ObjectKey{Name: "stale", Namespace: mcpNamespace}, &corev1.Secret{}); err != nil {
+		t.Fatalf("expected old managed secret to survive until Ready, got err=%v", err)
+	}
+
+	if err := p.PruneImagePullSecrets(ctx, apiv1alpha1.ArgoCDVersion{Values: values}); err != nil {
+		t.Fatalf("PruneImagePullSecrets() error = %v", err)
+	}
+	if err := mcpClient.Get(ctx, client.ObjectKey{Name: "regcred", Namespace: mcpNamespace}, &corev1.Secret{}); err != nil {
+		t.Fatalf("expected referenced secret to remain after prune, got err=%v", err)
+	}
+
+	// After Ready, the orphaned, previously-managed secret must be pruned.
 	if err := mcpClient.Get(ctx, client.ObjectKey{Name: "stale", Namespace: mcpNamespace}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected orphaned managed secret to be deleted, got err=%v", err)
 	}
@@ -700,5 +715,74 @@ func TestCountUserArgoCDResources_NoResources(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("expected 0 resources, got %d", n)
+	}
+}
+
+// ── Ready ─────────────────────────────────────────────────────────────────────
+
+func TestReady(t *testing.T) {
+	cond := func(typ string, status metav1.ConditionStatus, reason, msg string) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: status, Reason: reason, Message: msg, LastTransitionTime: metav1.Now()}
+	}
+	tests := []struct {
+		name        string
+		conditions  []metav1.Condition
+		wantReady   bool
+		wantFailed  bool
+		wantInstall bool
+	}{
+		{name: "no conditions yet"},
+		{
+			name:       "ready",
+			conditions: []metav1.Condition{cond(fluxmeta.ReadyCondition, metav1.ConditionTrue, "UpgradeSucceeded", "ok")},
+			wantReady:  true,
+		},
+		{
+			name:       "upgrade failed, Flux still retrying",
+			conditions: []metav1.Condition{cond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.RollbackSucceededReason, "rolled back")},
+		},
+		{
+			name: "upgrade failed, retries exhausted",
+			conditions: []metav1.Condition{
+				cond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.UpgradeFailedReason, "upgrade failed"),
+				cond(fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
+			},
+			wantFailed: true,
+		},
+		{
+			name: "first install failed, retries exhausted",
+			conditions: []metav1.Condition{
+				cond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.InstallFailedReason, "install failed"),
+				cond(fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
+			},
+			wantFailed:  true,
+			wantInstall: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newScheme(t)
+			if err := helmv2.AddToScheme(s); err != nil {
+				t.Fatal(err)
+			}
+			hr := &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{Name: helmReleaseName, Namespace: testTenantNS},
+				Status:     helmv2.HelmReleaseStatus{Conditions: tt.conditions},
+			}
+			fc := fake.NewClientBuilder().WithScheme(s).WithObjects(hr).Build()
+
+			ready, _, err := newTestProvisioner(fc, "").Ready(context.Background())
+			var failed *ReleaseFailedError
+			isFailed := errors.As(err, &failed)
+			if !isFailed && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if ready != tt.wantReady || isFailed != tt.wantFailed {
+				t.Fatalf("ready=%v failed=%v; want ready=%v failed=%v", ready, isFailed, tt.wantReady, tt.wantFailed)
+			}
+			if isFailed && failed.Install != tt.wantInstall {
+				t.Errorf("Install = %v, want %v", failed.Install, tt.wantInstall)
+			}
+		})
 	}
 }

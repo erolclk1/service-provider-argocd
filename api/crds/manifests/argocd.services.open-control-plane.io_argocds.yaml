@@ -226,6 +226,27 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              deprecationNotice:
+                description: |-
+                  DeprecationNotice is set while the version in use is deprecated. It
+                  holds the deadline after which the provider upgrades automatically.
+                  It is removed when the version is no longer deprecated.
+                properties:
+                  deprecatedVersion:
+                    description: |-
+                      DeprecatedVersion is the deprecated minor line this notice is for,
+                      e.g. "v3.5".
+                    type: string
+                  upgradeAfter:
+                    description: |-
+                      UpgradeAfter is the deadline. From this time on the provider upgrades
+                      the instance to the closest higher supported version.
+                    format: date-time
+                    type: string
+                required:
+                - deprecatedVersion
+                - upgradeAfter
+                type: object
               endpoint:
                 description: |-
                   Endpoint is the externally reachable URL of the ArgoCD server once exposure

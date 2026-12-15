@@ -163,7 +163,7 @@ func nestedString(t *testing.T, m map[string]any, keys ...string) string {
 }
 
 func TestBuildValues_EmptyNoCA(t *testing.T) {
-	got, err := buildValues(nil, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(nil, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestBuildValues_CAOnly(t *testing.T) {
 	const host = "git.example.com"
 	pem := testCertPEM(t, "test-ca", host)
 
-	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestBuildValues_CAPreservesBaseValues(t *testing.T) {
 		},
 	})
 
-	got, err := buildValues(base, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(base, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestBuildValues_ExposureAndCA(t *testing.T) {
 		CertPurpose: "managed",
 	}
 
-	got, err := buildValues(nil, nil, exposure, pem, vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(nil, nil, exposure, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestBuildValues_CAMultipleHosts(t *testing.T) {
 	hosts := []string{"git.example.com", "registry.example.com"}
 	pem := testCertPEM(t, "test-ca", hosts...)
 
-	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestBuildValues_CAFallsBackToCommonName(t *testing.T) {
 	const cn = "git.internal"
 	pem := testCertPEM(t, cn)
 
-	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestBuildValues_CAFallsBackToCommonName(t *testing.T) {
 }
 
 func TestBuildValues_CAUnparseableIsError(t *testing.T) {
-	_, err := buildValues(nil, nil, ExposureValues{}, "-----BEGIN CERTIFICATE-----\nMIItest\n-----END CERTIFICATE-----\n", vaultPluginValues{enabled: false}, "v3.5.4")
+	_, err := buildValues(nil, nil, ExposureValues{}, "-----BEGIN CERTIFICATE-----\nMIItest\n-----END CERTIFICATE-----\n", vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err == nil {
 		t.Fatal("expected an error for an unparseable CA cert, got nil")
 	}
@@ -300,7 +300,7 @@ func TestBuildValues_CANoUsableHostIsError(t *testing.T) {
 	// A cert with neither SAN nor a hostname-shaped Common Name cannot key the
 	// trusted-certificate ConfigMap, so it must surface as an error.
 	pem := testCertPEM(t, "ACME Corporate Root CA")
-	_, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4")
+	_, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err == nil {
 		t.Fatal("expected an error when the cert has no usable hostname, got nil")
 	}
@@ -309,7 +309,7 @@ func TestBuildValues_CANoUsableHostIsError(t *testing.T) {
 func TestBuildValues_NoCARegressionBaseOnly(t *testing.T) {
 	base := rawValues(t, map[string]any{"server": map[string]any{"replicas": 2}})
 
-	got, err := buildValues(base, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(base, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +740,7 @@ func TestBuildValues_ClientValuesOverriddenByOperator(t *testing.T) {
 		"replicas": float64(3),
 	})
 
-	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +757,7 @@ func TestBuildValues_ClientValuesOverriddenByOperator(t *testing.T) {
 func TestBuildValues_NilClientValues(t *testing.T) {
 	operator := rawValues(t, map[string]any{"replicas": float64(2)})
 
-	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +780,7 @@ func TestBuildValues_OperatorDeepMergesSharedNestedKey(t *testing.T) {
 		"server": map[string]any{"port": float64(443)},
 	})
 
-	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4")
+	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -794,5 +794,52 @@ func TestBuildValues_OperatorDeepMergesSharedNestedKey(t *testing.T) {
 	}
 	if server["name"] != "client-name" {
 		t.Fatalf("server.name = %v, want client-name (client sub-key must survive deep merge)", server["name"])
+	}
+}
+
+func TestBuildValues_Banner(t *testing.T) {
+	// Operator sets its own banner and another argocd-cm key; exposure adds
+	// "url". The deprecation banner must win on its keys and keep the others.
+	operator := rawValues(t, map[string]any{
+		"configs": map[string]any{"cm": map[string]any{
+			"ui.bannercontent": "operator banner",
+			"admin.enabled":    "false",
+		}},
+	})
+	exposure := ExposureValues{Enabled: true, Host: "argocd.example.com"}
+
+	got, err := buildValues(operator, nil, exposure, "", vaultPluginValues{enabled: false}, "v3.5.4", "deprecated!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := decodeValues(t, got)["configs"].(map[string]any)["cm"].(map[string]any)
+	want := map[string]any{
+		"ui.bannercontent":   "deprecated!",
+		"ui.bannerpermanent": "true",
+		"ui.bannerposition":  "top",
+		"admin.enabled":      "false",
+		"url":                "https://argocd.example.com",
+	}
+	for k, v := range want {
+		if cm[k] != v {
+			t.Errorf("configs.cm[%q] = %v, want %v", k, cm[k], v)
+		}
+	}
+}
+
+func TestBuildValues_NoBanner(t *testing.T) {
+	operator := rawValues(t, map[string]any{
+		"configs": map[string]any{"cm": map[string]any{"ui.bannercontent": "operator banner"}},
+	})
+	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := decodeValues(t, got)["configs"].(map[string]any)["cm"].(map[string]any)
+	if cm["ui.bannercontent"] != "operator banner" {
+		t.Errorf("ui.bannercontent = %v, want operator banner unchanged", cm["ui.bannercontent"])
+	}
+	if _, ok := cm["ui.bannerpermanent"]; ok {
+		t.Error("ui.bannerpermanent must not be set without a deprecation banner")
 	}
 }

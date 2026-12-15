@@ -67,6 +67,9 @@ type Provisioner struct {
 	// Secret. It is populated by ensureCABundle and consumed by applyHelmRelease
 	// to inject the CA into ArgoCD's trusted-certificate configuration.
 	caCert string
+
+	// banner is the deprecation warning shown in the Argo CD UI; empty means none.
+	banner string
 	// vaultPluginEnabled, when true, merges the bundled AVP Helm values into
 	// the ArgoCD HelmRelease to enable the ArgoCD Vault Plugin sidecars and
 	// applies the bundled secrets to the ArgoCD namespace on the MCP.
@@ -98,6 +101,8 @@ type ProvisionerConfig struct {
 	VaultPluginRegistry     string
 	VaultPluginTag          string
 	VaultPluginOpenSource   bool
+	// Banner is the deprecation warning shown in the Argo CD UI; empty means none.
+	Banner string
 }
 
 // NewProvisioner constructs a Provisioner, applying the default target
@@ -123,6 +128,7 @@ func NewProvisioner(cfg ProvisionerConfig) *Provisioner {
 		vaultPluginRegistry:     cfg.VaultPluginRegistry,
 		vaultPluginTag:          cfg.VaultPluginTag,
 		vaultPluginOpenSource:   cfg.VaultPluginOpenSource,
+		banner:                  cfg.Banner,
 	}
 }
 
@@ -200,13 +206,40 @@ func (p *Provisioner) removeReloaderResources(ctx context.Context) error {
 	return nil
 }
 
+// ReleaseFailedError is returned by Ready when Flux has given up on the
+// HelmRelease (Stalled=True, e.g. remediation retries exhausted). Flux has
+// already rolled a failed upgrade back, so the previous version keeps running.
+type ReleaseFailedError struct {
+	// Install is true when the first install failed, false for an upgrade.
+	Install bool
+	Message string
+}
+
+func (e *ReleaseFailedError) Error() string {
+	return e.Message
+}
+
 // Ready reports whether the HelmRelease has reached its Ready condition, which
-// signals that ArgoCD has been successfully installed on the MCP.
+// signals that ArgoCD has been successfully installed on the MCP. While Flux
+// is still retrying it reports not ready; once Flux has stalled it returns a
+// *ReleaseFailedError.
 func (p *Provisioner) Ready(ctx context.Context) (bool, string, error) {
 	hr := &helmv2.HelmRelease{}
 	key := client.ObjectKey{Name: helmReleaseName, Namespace: p.tenantNamespace}
 	if err := p.platformClient.Get(ctx, key, hr); err != nil {
 		return false, "", fmt.Errorf("getting HelmRelease: %w", err)
+	}
+
+	if stalled := conditions.Get(hr, fluxmeta.StalledCondition); stalled != nil && stalled.Status == metav1.ConditionTrue {
+		msg := stalled.Message
+		ready := conditions.Get(hr, fluxmeta.ReadyCondition)
+		if ready != nil && ready.Message != "" {
+			msg = ready.Message
+		}
+		return false, "", &ReleaseFailedError{
+			Install: ready != nil && ready.Reason == helmv2.InstallFailedReason,
+			Message: msg,
+		}
 	}
 
 	if cond := conditions.Get(hr, fluxmeta.ReadyCondition); cond != nil {
@@ -395,7 +428,7 @@ func (p *Provisioner) applyHelmRelease(ctx context.Context, version apiv1alpha1.
 		tag:        p.vaultPluginTag,
 		namespace:  p.mcpNamespace,
 		openSource: p.vaultPluginOpenSource,
-	}, version.Version)
+	}, version.Version, p.banner)
 	if err != nil {
 		return fmt.Errorf("building Helm values: %w", err)
 	}
@@ -512,8 +545,10 @@ func (p *Provisioner) applyReloaderHelmRelease(ctx context.Context) error {
 
 // reconcileImagePullSecrets copies every Secret referenced via
 // values.global.imagePullSecrets from the service provider's own namespace
-// (podNamespace) into the ArgoCD namespace on the MCP, then removes any
-// previously-replicated secret that is no longer referenced.
+// (podNamespace) into the ArgoCD namespace on the MCP. It does not remove
+// secrets of a previous version: during an upgrade Flux may roll back, and
+// the old pods must still be able to pull their images. Call
+// PruneImagePullSecrets once the release is Ready.
 func (p *Provisioner) reconcileImagePullSecrets(ctx context.Context, values *apiextensionsv1.JSON) error {
 	names, err := ImagePullSecretNames(values)
 	logf.FromContext(ctx).V(1).Info("reconciling image pull secrets", "names", names)
@@ -524,6 +559,17 @@ func (p *Provisioner) reconcileImagePullSecrets(ctx context.Context, values *api
 		if err := p.copyImagePullSecret(ctx, name); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// PruneImagePullSecrets removes previously-replicated image pull secrets that
+// the given version's values no longer reference. Call it only after the
+// HelmRelease is Ready, so a rollback never loses its pull credentials.
+func (p *Provisioner) PruneImagePullSecrets(ctx context.Context, version apiv1alpha1.ArgoCDVersion) error {
+	names, err := ImagePullSecretNames(version.Values)
+	if err != nil {
+		return err
 	}
 	return p.pruneImagePullSecrets(ctx, names)
 }

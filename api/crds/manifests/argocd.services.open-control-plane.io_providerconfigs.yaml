@@ -192,6 +192,14 @@ spec:
                       description: ChartVersion is the version of the Helm chart to
                         install.
                       type: string
+                    deprecated:
+                      description: |-
+                        Deprecated marks this version's minor line as no longer supported.
+                        Tenants running it see a banner in the Argo CD UI and get one calendar
+                        month to update. After that they are upgraded automatically to the
+                        closest higher supported version. All entries of the same minor must
+                        use the same value.
+                      type: boolean
                     values:
                       description: |-
                         Values contains Helm values to override defaults for the ArgoCD deployment.

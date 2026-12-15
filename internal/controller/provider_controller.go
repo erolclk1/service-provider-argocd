@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -26,10 +27,13 @@ import (
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openmcp-project/controller-utils/pkg/clusters"
 	ctrlutils "github.com/openmcp-project/controller-utils/pkg/controller"
@@ -54,6 +58,9 @@ const (
 	reasonReadinessCheckFailed      = "ReadinessCheckFailed"
 	reasonFailedToListApplications  = "FailedToListApplications"
 	reasonTerminating               = "Terminating"
+	reasonInvalidProviderConfig     = "InvalidProviderConfig"
+	reasonVersionUpdateFailed       = "VersionUpdateFailed"
+	reasonUpgradeFailed             = "UpgradeFailed"
 
 	// requeueInterval is how long to wait before re-checking asynchronous
 	// progress (e.g. namespace teardown or blocked deletion).
@@ -69,6 +76,16 @@ type ArgoCDReconciler struct {
 	PlatformCluster *clusters.Cluster
 	// PodNamespace is the namespace where this controller is deployed in.
 	PodNamespace string
+	// Now returns the current time. It defaults to time.Now and is only
+	// overridden in tests.
+	Now func() time.Time
+}
+
+func (r *ArgoCDReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 // CreateOrUpdate provisions (or converges) ArgoCD for the given resource. It is
@@ -86,14 +103,32 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 
 	serviceprovider.StatusProgressing(obj, reasonReconciling, "Reconcile is in progress")
 
-	version, ok := pc.SelectVersion(obj.Spec.Version)
-	if !ok {
+	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, obj.Status.DeprecationNotice, r.now())
+	if errors.Is(err, argocd.ErrVersionNotOffered) {
 		// Invalid user input: report it but do not requeue with an error, since
 		// retrying without a spec change would be futile.
 		msg := fmt.Sprintf("requested version %q is not offered by the provider configuration", obj.Spec.Version)
 		log.Error(fmt.Errorf("rejecting ArgoCD request"), "invalid version requested", "reason", msg)
 		argocd.StatusFailed(obj, reasonInvalidVersion, msg)
 		return ctrl.Result{}, nil
+	}
+	if err != nil {
+		// Operator error in the ProviderConfig; a ProviderConfig change
+		// triggers a new reconcile, so do not requeue with an error.
+		log.Error(err, "invalid provider configuration")
+		argocd.StatusFailed(obj, reasonInvalidProviderConfig, err.Error())
+		return ctrl.Result{}, nil
+	}
+	obj.Status.DeprecationNotice = decision.Notice
+	version := decision.Version
+
+	if version.Version != obj.Spec.Version {
+		if err := r.updateSpecVersion(ctx, obj, version.Version); err != nil {
+			log.Error(err, "failed to update spec.version", "from", obj.Spec.Version, "to", version.Version)
+			serviceprovider.StatusProgressing(obj, reasonVersionUpdateFailed, err.Error())
+			return ctrl.Result{}, err
+		}
+		log.Info("updated spec.version", "from", obj.Spec.Version, "to", version.Version)
 	}
 
 	if err := validateExposure(obj, clusterCtx.MCPCluster.APIServerEndpoint()); err != nil {
@@ -105,7 +140,7 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 
 	warnIfExposureWithoutReloader(ctx, obj, pc)
 
-	provisioner, err := r.provisionerFor(ctx, obj, pc, clusterCtx)
+	provisioner, err := r.provisionerFor(ctx, obj, pc, clusterCtx, argocd.BannerMessage(decision))
 	if err != nil {
 		log.Error(err, "failed to create provisioner")
 		argocd.StatusFailed(obj, reasonProvisionerCreationFailed, err.Error())
@@ -119,6 +154,19 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 	}
 
 	ready, message, err := provisioner.Ready(ctx)
+	var releaseErr *argocd.ReleaseFailedError
+	if errors.As(err, &releaseErr) {
+		// Flux gave up and rolled back. Report it and keep the CR; recovery
+		// is an operator action. No error, so no hot retry loop: the
+		// framework reconciles again after pollInterval.
+		reason := reasonUpgradeFailed
+		if releaseErr.Install {
+			reason = reasonInstallFailed
+		}
+		log.Info("Flux release failed", "reason", reason, "version", version.Version, "message", releaseErr.Message)
+		argocd.StatusFailed(obj, reason, fmt.Sprintf("release of version %s failed: %s", version.Version, releaseErr.Message))
+		return ctrl.Result{}, nil
+	}
 	if err != nil {
 		log.Error(err, "failed to check readiness")
 		argocd.StatusFailed(obj, reasonReadinessCheckFailed, err.Error())
@@ -129,24 +177,61 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 		return ctrl.Result{RequeueAfter: requeueInterval}, nil
 	}
 
+	// Only now that the new version runs is it safe to drop pull secrets the
+	// previous version needed.
+	if err := provisioner.PruneImagePullSecrets(ctx, version); err != nil {
+		log.Error(err, "failed to prune image pull secrets")
+		return ctrl.Result{}, err
+	}
+
 	// Exposure is optional. Without it there is no external endpoint to wait
 	// for, so the resource is Ready as soon as ArgoCD is installed.
 	if obj.Spec.Exposure == nil {
 		obj.Status.Endpoint = ""
-		serviceprovider.StatusReady(obj)
+		markReady(obj, decision)
 		return ctrl.Result{}, nil
 	}
 
 	// Exposure was requested: publish the endpoint and mark Ready only once it
 	// is actually reachable.
-	return r.reconcileEndpoint(ctx, provisioner, obj)
+	return r.reconcileEndpoint(ctx, provisioner, obj, decision)
+}
+
+// updateSpecVersion writes the resolved version into spec.version. Only that
+// field is patched, with optimistic locking: if the tenant changed the
+// resource meanwhile, the patch fails with a conflict and the next reconcile
+// resolves the tenant's new value instead of overwriting it.
+//
+// A copy is patched so that the in-memory status of obj, which the framework
+// writes after the reconcile, is not replaced by the server's status.
+func (r *ArgoCDReconciler) updateSpecVersion(ctx context.Context, obj *apiv1alpha1.ArgoCD, version string) error {
+	patched := obj.DeepCopy()
+	patched.Spec.Version = version
+	return r.OnboardingCluster.Client().Patch(ctx, patched, client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{}))
+}
+
+// markReady marks the resource Ready. While the version is deprecated or its
+// upgrade is blocked, the Ready condition carries that reason and message.
+func markReady(obj *apiv1alpha1.ArgoCD, d argocd.VersionDecision) {
+	serviceprovider.StatusReady(obj)
+	reason, message := argocd.ReadyMessage(d)
+	if reason == "" {
+		return
+	}
+	meta.SetStatusCondition(obj.GetConditions(), metav1.Condition{
+		Type:               serviceprovider.ServiceProviderConditionReady,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: obj.GetGeneration(),
+		Reason:             reason,
+		Message:            message,
+	})
 }
 
 // reconcileEndpoint resolves the requested external endpoint. Once the
 // LoadBalancer address and managed TLS certificate are in place it publishes the
 // endpoint on the status and marks the resource Ready; until then it reports
 // progress and requeues. It is only called when exposure is requested.
-func (r *ArgoCDReconciler) reconcileEndpoint(ctx context.Context, provisioner *argocd.Provisioner, obj *apiv1alpha1.ArgoCD) (ctrl.Result, error) {
+func (r *ArgoCDReconciler) reconcileEndpoint(ctx context.Context, provisioner *argocd.Provisioner, obj *apiv1alpha1.ArgoCD, decision argocd.VersionDecision) (ctrl.Result, error) {
 	endpoint, ready, err := provisioner.Endpoint(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -160,7 +245,7 @@ func (r *ArgoCDReconciler) reconcileEndpoint(ctx context.Context, provisioner *a
 	}
 
 	obj.Status.Endpoint = endpoint
-	serviceprovider.StatusReady(obj)
+	markReady(obj, decision)
 	return ctrl.Result{}, nil
 }
 
@@ -171,7 +256,7 @@ func (r *ArgoCDReconciler) Delete(ctx context.Context, obj *apiv1alpha1.ArgoCD, 
 	log := logf.FromContext(ctx)
 	serviceprovider.StatusTerminatingWithReason(obj, reasonTerminating, "Resource termination initiated; cleanup tasks are in progress")
 
-	provisioner, err := r.provisionerFor(ctx, obj, pc, clusterCtx)
+	provisioner, err := r.provisionerFor(ctx, obj, pc, clusterCtx, "")
 	if err != nil {
 		log.Error(err, "failed to create provisioner")
 		argocd.StatusFailed(obj, reasonProvisionerCreationFailed, err.Error())
@@ -220,19 +305,19 @@ func (r *ArgoCDReconciler) Delete(ctx context.Context, obj *apiv1alpha1.ArgoCD, 
 
 // provisionerFor resolves client values from the ArgoCD CR and builds a
 // Provisioner for the given reconcile request.
-func (r *ArgoCDReconciler) provisionerFor(ctx context.Context, obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig, clusterCtx clusteraccess.ClusterContext) (*argocd.Provisioner, error) {
+func (r *ArgoCDReconciler) provisionerFor(ctx context.Context, obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig, clusterCtx clusteraccess.ClusterContext, banner string) (*argocd.Provisioner, error) {
 	clientValues, err := argocd.ResolveClientValues(ctx, r.OnboardingCluster.Client(), obj)
 	if err != nil {
 		return nil, fmt.Errorf("resolving client values: %w", err)
 	}
 
-	return r.newProvisioner(obj, pc, clusterCtx, clientValues, providerNamespace(clientValues))
+	return r.newProvisioner(obj, pc, clusterCtx, clientValues, providerNamespace(clientValues), banner)
 }
 
 // newProvisioner builds a Provisioner for the given reconcile request. The Flux
 // resources live in the MCP's tenant namespace on the platform cluster, next to
 // the MCP kubeconfig secret that the HelmRelease references.
-func (r *ArgoCDReconciler) newProvisioner(obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig, clusterCtx clusteraccess.ClusterContext, clientValues map[string]any, mcpNamespace string) (*argocd.Provisioner, error) {
+func (r *ArgoCDReconciler) newProvisioner(obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig, clusterCtx clusteraccess.ClusterContext, clientValues map[string]any, mcpNamespace, banner string) (*argocd.Provisioner, error) {
 	tenantNamespace := clusterCtx.MCPAccessSecretKey.Namespace
 	if tenantNamespace == "" {
 		// Fall back to a stable, deterministic namespace derived from the request.
@@ -262,6 +347,7 @@ func (r *ArgoCDReconciler) newProvisioner(obj *apiv1alpha1.ArgoCD, pc *apiv1alph
 		VaultPluginRegistry:     vaultRegistry,
 		VaultPluginTag:          vaultTag,
 		VaultPluginOpenSource:   pc.OpenSource(),
+		Banner:                  banner,
 	}), nil
 }
 

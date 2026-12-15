@@ -200,6 +200,14 @@ type ArgoCDVersion struct {
 	// provisioning; they are removed again when the ArgoCD resource is deleted.
 	// +optional
 	Values *apiextensionsv1.JSON `json:"values,omitempty"`
+
+	// Deprecated marks this version's minor line as no longer supported.
+	// Tenants running it see a banner in the Argo CD UI and get one calendar
+	// month to update. After that they are upgraded automatically to the
+	// closest higher supported version. All entries of the same minor must
+	// use the same value.
+	// +optional
+	Deprecated bool `json:"deprecated,omitempty"`
 }
 
 // ProviderConfigStatus defines the observed state of ProviderConfig.
