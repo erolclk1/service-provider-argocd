@@ -404,6 +404,7 @@ func (p *Provisioner) applyOCIRepository(ctx context.Context, version apiv1alpha
 			Reference: &sourcev1.OCIRepositoryRef{
 				Tag: version.ChartVersion,
 			},
+			LayerSelector: &sourcev1.OCILayerSelector{MediaType: helmChartLayerMediaType},
 		}
 		if version.ChartPullSecret != "" {
 			repo.Spec.SecretRef = &fluxmeta.LocalObjectReference{Name: version.ChartPullSecret}
@@ -487,6 +488,7 @@ func (p *Provisioner) applyReloaderOCIRepository(ctx context.Context) error {
 			Reference: &sourcev1.OCIRepositoryRef{
 				Tag: p.reloader.ChartVersion,
 			},
+			LayerSelector: &sourcev1.OCILayerSelector{MediaType: helmChartLayerMediaType},
 		}
 		if p.reloader.ChartPullSecret != "" {
 			repo.Spec.SecretRef = &fluxmeta.LocalObjectReference{Name: p.reloader.ChartPullSecret}

@@ -69,6 +69,12 @@ const (
 	// arbitrary and not fixed per version, so pruning relies on this label
 	// rather than on the managed-by value alone.
 	chartPullSecretLabel = "argocd.services.open-control-plane.io/chart-pull-secret"
+
+	// helmChartLayerMediaType is the OCI media type of a Helm chart's content
+	// layer. OCIRepositories select it explicitly: without a selector Flux
+	// takes the first layer, and some published charts put the provenance
+	// (.prov) layer first, which breaks the artifact.
+	helmChartLayerMediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 )
 
 // imagePullSecretManagedByValue marks Secrets that this provider has copied

@@ -166,6 +166,14 @@ func TestCreateOrUpdate_PatchRollRewritesSpec(t *testing.T) {
 	if got := env.ociTag(); got != "10.4.2" {
 		t.Errorf("chart tag = %q, want 10.4.2", got)
 	}
+	repo := &sourcev1.OCIRepository{}
+	if err := env.platform.Get(context.Background(), client.ObjectKey{Namespace: testTenantNamespace, Name: "argocd"}, repo); err != nil {
+		t.Fatal(err)
+	}
+	// Some charts (e.g. argo-cd 10.12.1) put the provenance layer first.
+	if repo.Spec.LayerSelector == nil || repo.Spec.LayerSelector.MediaType != "application/vnd.cncf.helm.chart.content.v1.tar+gzip" {
+		t.Errorf("layerSelector = %+v, want the Helm chart content layer", repo.Spec.LayerSelector)
+	}
 	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue || c.Reason == argocd.ReasonVersionDeprecated {
 		t.Errorf("Ready condition = %+v, want plain Ready=True", c)
 	}
