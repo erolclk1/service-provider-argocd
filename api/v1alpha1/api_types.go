@@ -145,25 +145,6 @@ type ArgoCDStatus struct {
 	// ready.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
-
-	// DeprecationNotice is set while the version in use is deprecated. It
-	// holds the deadline after which the provider upgrades automatically.
-	// It is removed when the version is no longer deprecated.
-	// +optional
-	DeprecationNotice *DeprecationNotice `json:"deprecationNotice,omitempty"`
-}
-
-// DeprecationNotice records the per-tenant deadline for a deprecated version.
-type DeprecationNotice struct {
-	// DeprecatedVersion is the deprecated minor line this notice is for,
-	// e.g. "v3.5".
-	// +required
-	DeprecatedVersion string `json:"deprecatedVersion"`
-
-	// UpgradeAfter is the deadline. From this time on the provider upgrades
-	// the instance to the closest higher supported version.
-	// +required
-	UpgradeAfter metav1.Time `json:"upgradeAfter"`
 }
 
 // ArgoCD is the Schema for the argocds API

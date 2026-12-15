@@ -89,7 +89,6 @@ spec:
 | `spec.exposure.allowedIPs` | array | Optional CIDR ranges allowed to reach the LoadBalancer. Empty means all sources. Invalid CIDRs are rejected. |
 | `spec.vaultPlugin.enabled` | bool | Enable/Disable Argo CD Vault Plugin.                                                  |
 | `status.endpoint`        | string | The externally reachable URL, published only once exposure is provisioned and ready.  |
-| `status.deprecationNotice` | object | Set while the version line in use is deprecated: `deprecatedVersion` (e.g. `v3.5`) and `upgradeAfter` (the deadline for the automatic upgrade). |
 | `spec.values`            | object | Optional inline Helm values merged below operator-managed values. |
 | `spec.valuesFrom`        | array | Optional list of ConfigMaps or Secrets that supply Helm values. |
 | `spec.valuesFrom[].kind` | string | Type of the referent. Must be `ConfigMap` or `Secret`. |
@@ -181,60 +180,60 @@ spec:
 | `spec.versions[].chartUrl`        | string   | OCI registry URL for the Helm chart.                                    |
 | `spec.versions[].chartPullSecret` | string   | Secret name for chart registry authentication.                          |
 | `spec.versions[].values`          | object   | Custom Helm values for the Argo CD deployment.                          |
-| `spec.versions[].deprecated`      | bool     | Marks the version's minor line as no longer supported (default: `false`). All entries of the same minor line must use the same value. See [Version update strategy](#version-update-strategy). |
+| `spec.versions[].endOfLife`       | string   | Optional end-of-life date of the version's minor line, format `dd.mm.yyyy` (e.g. `15.01.2027`). See [Version update strategy](#version-update-strategy). |
 
 For private chart registries, set `spec.versions[].chartPullSecret` to a Secret in the controller namespace; it is referenced by the Flux `OCIRepository` to pull the chart. Image locations and image pull secrets can be adjusted via `spec.versions[].values`, which are passed directly to the managed `HelmRelease`.
 
 ## Version update strategy
 
-The provider keeps running Argo CD instances on supported versions. The operator decides which versions are offered and when a version line is retired. The provider applies that decision to every tenant.
+The provider keeps running Argo CD instances on supported versions. The operator decides which versions are offered and when a version line reaches its end of life. The provider applies that to every tenant.
 
 | Rule | What happens |
 | ---- | ------------ |
 | Patch versions are updated automatically. | The provider installs the newest patch that the `ProviderConfig` lists for the tenant's minor line and writes it into `spec.version`, e.g. `v3.5.4` becomes `v3.5.6`. It never installs a lower patch. |
-| Minor versions are not updated automatically while they are supported. | A newer minor in the `ProviderConfig` alone changes nothing. |
-| Tenants are notified when their version is no longer supported. | When the operator sets `deprecated: true` on a minor line, each tenant on that line gets a permanent banner in the Argo CD UI and one calendar month to update. |
-| At the end of that month the instance is upgraded. | The provider moves the instance to the closest higher minor line that is still supported (this may be a new major version, e.g. `v3.x` to `v4.0`), using its newest patch, and writes it into `spec.version`. It never downgrades. |
+| Minor versions are not updated automatically before their end of life. | A newer minor in the `ProviderConfig` alone changes nothing. |
+| Tenants are notified before the end of life. | When the operator sets `endOfLife` on a minor line, every tenant on that line sees a permanent banner with the date in the Argo CD UI. |
+| From the end-of-life date on, the instance is upgraded. | From 00:00 UTC on that date, the provider moves the instance to the lowest higher minor line **without** an `endOfLife` date (this may be a new major version), using its newest patch, and writes it into `spec.version`. It never downgrades. |
 
 Version strings such as `v3.5.4` are compared as `MAJOR.MINOR.PATCH`; the `v` prefix is optional. Other strings (e.g. `v3.5.4-rc1`) only match exactly and are never chosen automatically.
 
 ### Operator process
 
-1. Add a new version to `spec.versions`. For a new patch, add it (or replace the old patch); tenants on that minor line move to it on the next reconcile.
-2. To retire a minor line, set `deprecated: true` on **all** of its entries. Inconsistent entries are rejected with `InvalidProviderConfig`.
-3. Before tenants' deadlines, make sure a higher supported minor line is offered. Otherwise the upgrade is blocked (see below).
-4. Keep the deprecated entries and their artifacts available until all tenants have moved.
-5. To cancel a retirement, remove the flag. The banner, the deadline and the pending upgrade are cancelled. An upgrade that already happened is not undone. Setting the flag again starts a new month.
+1. **New patch:** change the entry (e.g. `v3.5.1` to `v3.5.2`) or add a new one. Tenants on that minor line move to it on the next reconcile.
+2. **End of life:** set `endOfLife: "dd.mm.yyyy"` on the minor line. One entry is enough; if entries of the same line have different dates, the earliest applies. Choose the date to give tenants enough time (e.g. one month or more).
+3. Before the date, make sure a higher minor line **without** an `endOfLife` date is offered. Otherwise the upgrade is blocked (see below).
+4. Keep the entries of the ending line until all tenants have moved. Deleting them does not move anyone: tenants still on that line get `InvalidVersion` and keep running.
+5. To cancel, remove the date. The banner disappears and no upgrade happens. An upgrade that already happened is not undone.
 
 ```yaml
 spec:
   versions:
-    - version: v3.5.6
-      chartVersion: "10.4.2"
-      deprecated: true
+    - version: v3.5.1
+      chartVersion: "10.4.0"
+      endOfLife: "15.01.2027"
     - version: v3.6.2
-      chartVersion: "11.0.1"
+      chartVersion: "10.18.4"
 ```
 
 ### Tenant process
 
-1. While your version line is deprecated, the Argo CD UI shows a banner with the deadline, `status.deprecationNotice.upgradeAfter` holds the deadline, and the `Ready` condition has reason `VersionDeprecated`.
-2. Update `spec.version` to a supported version before the deadline. Review the upstream upgrade notes first, especially for a new major version.
-3. If you do nothing, the provider upgrades the instance at the deadline and writes the new version into `spec.version`.
+1. When your version line has an end-of-life date, the Argo CD UI shows a banner with the date, and the `Ready` condition has reason `VersionDeprecated` with the date in its message.
+2. Update `spec.version` to a supported version before that date. Review the upstream upgrade notes first, especially for a new major version.
+3. If you do nothing, the provider upgrades the instance on that date and writes the new version into `spec.version`.
 
-The deadline is one calendar month after the provider first noticed the deprecation, in UTC (e.g. January 31 becomes February 28). It is stored per tenant and survives provider restarts. Recreating the `ArgoCD` resource starts a new month.
+The date is the same for all tenants and nothing is stored per tenant. A new instance created on an ending line before the date runs normally with the banner; after the date it is installed directly on the successor.
 
-If the `ArgoCD` resource is managed by GitOps, also update `spec.version` in Git. Otherwise GitOps restores the old value. After an automatic upgrade, the provider keeps the expired deadline, so a restored old version is upgraded again at once instead of getting a new month. The provider patches only `spec.version` and never overwrites a concurrent change.
+If the `ArgoCD` resource is managed by GitOps, also update `spec.version` in Git. After the date, a restored old version is upgraded again at once, so Git and the provider keep overwriting each other until Git is updated. The provider patches only `spec.version` and never overwrites a concurrent change.
 
 ### Status reasons
 
 | `Ready` reason | Meaning |
 | -------------- | ------- |
-| `VersionDeprecated` | Ready. The version line is deprecated; update before the deadline in the message. |
-| `UpgradeBlocked` | Ready. The deadline has passed, but no supported higher version is offered. The instance keeps running and the banner stays until the operator offers a target. |
+| `VersionDeprecated` | Ready. The version line has an end-of-life date; update before the date in the message. |
+| `UpgradeBlocked` | Ready. The end-of-life date has passed, but no higher minor line without a date is offered. The instance keeps running and the banner stays. |
 | `UpgradeFailed` | Failed. Flux could not complete the upgrade and rolled back to the previous version after its retries. `spec.version` keeps the target. The `ArgoCD` resource is never deleted because of this. |
 | `InvalidVersion` | Failed. The requested minor line is not offered. A running instance is left unchanged. |
-| `InvalidProviderConfig` | Failed. Entries of the same minor line disagree on `deprecated`. |
+| `InvalidProviderConfig` | Failed. An `endOfLife` value is not a valid date (e.g. `31.02.2027`). |
 
 After `UpgradeFailed`, the operator fixes the cause (chart, values or credentials) and asks Flux to retry, for example with `flux reconcile helmrelease argocd -n <tenant-namespace> --reset`. Publishing a newer patch also makes Flux retry. Image pull secrets of the previous version are kept until the new version is ready, so a rollback can still pull its images.
 

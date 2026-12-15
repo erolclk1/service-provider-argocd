@@ -82,37 +82,49 @@ func (o *ProviderConfig) LatestPatch(requestedVersion string) (ArgoCDVersion, bo
 	return best, found
 }
 
-// IsMinorDeprecated reports whether the minor line of the given version is
-// deprecated. All entries of a minor line must agree on Deprecated, otherwise
-// an error is returned. A minor line without any entries is not deprecated.
-func (o *ProviderConfig) IsMinorDeprecated(version string) (bool, error) {
+// EndOfLifeLayout is the Go time layout of ArgoCDVersion.EndOfLife (dd.mm.yyyy).
+const EndOfLifeLayout = "02.01.2006"
+
+// EndOfLife returns the end-of-life date (00:00 UTC) of the given version's
+// minor line. If several entries of the line set a date, the earliest one
+// applies, so adding a new patch without a date never cancels it. The second
+// return value is false if no entry of the line sets a date. An unparseable
+// date is an error.
+func (o *ProviderConfig) EndOfLife(version string) (time.Time, bool, error) {
 	target, ok := parseVersion(version)
 	if !ok {
-		return false, nil
+		return time.Time{}, false, nil
 	}
-	seen, deprecated := false, false
+	var (
+		earliest time.Time
+		found    bool
+	)
 	for _, v := range o.Spec.Versions {
 		pv, ok := parseVersion(v.Version)
-		if !ok || !pv.sameMinor(target) {
+		if !ok || !pv.sameMinor(target) || v.EndOfLife == "" {
 			continue
 		}
-		if seen && v.Deprecated != deprecated {
-			return false, fmt.Errorf("versions of minor line %s disagree on deprecated", target.minorLine())
+		date, err := time.ParseInLocation(EndOfLifeLayout, v.EndOfLife, time.UTC)
+		if err != nil {
+			return time.Time{}, false, fmt.Errorf("version %s has an invalid endOfLife %q, want dd.mm.yyyy", v.Version, v.EndOfLife)
 		}
-		seen, deprecated = true, v.Deprecated
+		if !found || date.Before(earliest) {
+			earliest, found = date, true
+		}
 	}
-	return deprecated, nil
+	return earliest, found, nil
 }
 
-// ClosestSupportedUpgrade returns the newest patch of the lowest supported
-// (not deprecated) minor line above the given version's minor line. It may
-// cross a major version. The second return value is false if there is no such
-// version or the given version cannot be parsed.
+// ClosestSupportedUpgrade returns the newest patch of the lowest minor line
+// above the given version's minor line that has no end-of-life date on any of
+// its entries. It may cross a major version. The second return value is false
+// if there is no such version or the given version cannot be parsed.
 func (o *ProviderConfig) ClosestSupportedUpgrade(version string) (ArgoCDVersion, bool) {
 	cur, ok := parseVersion(version)
 	if !ok {
 		return ArgoCDVersion{}, false
 	}
+	withEndOfLife := o.linesWithEndOfLife()
 	var (
 		best  ArgoCDVersion
 		bestV semVersion
@@ -120,7 +132,7 @@ func (o *ProviderConfig) ClosestSupportedUpgrade(version string) (ArgoCDVersion,
 	)
 	for _, v := range o.Spec.Versions {
 		pv, ok := parseVersion(v.Version)
-		if !ok || v.Deprecated || !cur.minorLess(pv) {
+		if !ok || withEndOfLife[[2]int{pv.major, pv.minor}] || !cur.minorLess(pv) {
 			continue
 		}
 		if !found || pv.minorLess(bestV) || (pv.sameMinor(bestV) && pv.patch > bestV.patch) {
@@ -130,17 +142,14 @@ func (o *ProviderConfig) ClosestSupportedUpgrade(version string) (ArgoCDVersion,
 	return best, found
 }
 
-// AddOneMonth returns t plus one calendar month in UTC, keeping the time of
-// day. If the next month is shorter, the last day of that month is used, e.g.
-// January 31 becomes February 28 (or 29 in a leap year).
-func AddOneMonth(t time.Time) time.Time {
-	t = t.UTC()
-	y, m, d := t.Date()
-	firstOfNext := time.Date(y, m+1, 1, 0, 0, 0, 0, time.UTC)
-	lastDay := firstOfNext.AddDate(0, 1, -1).Day()
-	if d > lastDay {
-		d = lastDay
+// linesWithEndOfLife returns the minor lines (major, minor) that have an
+// end-of-life date on any of their entries.
+func (o *ProviderConfig) linesWithEndOfLife() map[[2]int]bool {
+	lines := map[[2]int]bool{}
+	for _, v := range o.Spec.Versions {
+		if pv, ok := parseVersion(v.Version); ok && v.EndOfLife != "" {
+			lines[[2]int{pv.major, pv.minor}] = true
+		}
 	}
-	return time.Date(firstOfNext.Year(), firstOfNext.Month(), d,
-		t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	return lines
 }

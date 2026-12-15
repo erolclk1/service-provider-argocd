@@ -33,6 +33,12 @@ const (
 
 var testNow = time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 
+// End-of-life dates relative to testNow.
+const (
+	eolFuture = "15.01.2027"
+	eolPast   = "01.12.2026"
+)
+
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	s := runtime.NewScheme()
@@ -46,9 +52,10 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-func testVersion(version, chart string, deprecated bool) apiv1alpha1.ArgoCDVersion {
+// testVersion builds a version entry; endOfLife "" means no end-of-life date.
+func testVersion(version, chart, endOfLife string) apiv1alpha1.ArgoCDVersion {
 	url := "oci://example.com/argo-cd"
-	return apiv1alpha1.ArgoCDVersion{Version: version, ChartVersion: chart, ChartURL: &url, Deprecated: deprecated}
+	return apiv1alpha1.ArgoCDVersion{Version: version, ChartVersion: chart, ChartURL: &url, EndOfLife: endOfLife}
 }
 
 func testCond(typ string, status metav1.ConditionStatus, reason, msg string) metav1.Condition {
@@ -134,11 +141,10 @@ func (e *testEnv) helmValues() string {
 	return string(hr.Spec.Values.Raw)
 }
 
-func newCR(version string, notice *apiv1alpha1.DeprecationNotice) *apiv1alpha1.ArgoCD {
+func newCR(version string) *apiv1alpha1.ArgoCD {
 	return &apiv1alpha1.ArgoCD{
 		ObjectMeta: metav1.ObjectMeta{Name: testCRName, Namespace: testCRNamespace},
 		Spec:       apiv1alpha1.ArgoCDSpec{Version: version},
-		Status:     apiv1alpha1.ArgoCDStatus{DeprecationNotice: notice},
 	}
 }
 
@@ -153,8 +159,8 @@ func pcWith(versions ...apiv1alpha1.ArgoCDVersion) *apiv1alpha1.ProviderConfig {
 var hrReady = testCond(fluxmeta.ReadyCondition, metav1.ConditionTrue, "UpgradeSucceeded", "ok")
 
 func TestCreateOrUpdate_PatchRollRewritesSpec(t *testing.T) {
-	env := newTestEnv(t, newCR("v3.5.4", nil), hrReady)
-	pc := pcWith(testVersion("v3.5.4", "10.4.0", false), testVersion("v3.5.6", "10.4.2", false))
+	env := newTestEnv(t, newCR("v3.5.4"), hrReady)
+	pc := pcWith(testVersion("v3.5.4", "10.4.0", ""), testVersion("v3.5.6", "10.4.2", ""))
 
 	obj, err := env.reconcile(pc)
 	if err != nil {
@@ -182,36 +188,30 @@ func TestCreateOrUpdate_PatchRollRewritesSpec(t *testing.T) {
 	}
 }
 
-func TestCreateOrUpdate_DeprecatedStartsNoticeAndBanner(t *testing.T) {
-	env := newTestEnv(t, newCR("v3.5.6", nil), hrReady)
-	pc := pcWith(testVersion("v3.5.6", "10.4.2", true), testVersion("v3.6.2", "11.0.1", false))
+func TestCreateOrUpdate_EndOfLifeShowsBanner(t *testing.T) {
+	env := newTestEnv(t, newCR("v3.5.6"), hrReady)
+	pc := pcWith(testVersion("v3.5.6", "10.4.2", eolFuture), testVersion("v3.6.2", "11.0.1", ""))
 
 	obj, err := env.reconcile(pc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := obj.Status.DeprecationNotice
-	if n == nil || n.DeprecatedVersion != "v3.5" || !n.UpgradeAfter.Equal(&metav1.Time{Time: apiv1alpha1.AddOneMonth(testNow)}) {
-		t.Fatalf("deprecationNotice = %+v, want v3.5 / one month from now", n)
-	}
 	if got := env.getCR().Spec.Version; got != "v3.5.6" {
-		t.Errorf("spec.version = %q, want unchanged v3.5.6 during the notice month", got)
+		t.Errorf("spec.version = %q, want unchanged v3.5.6 before the end-of-life date", got)
 	}
-	if !strings.Contains(env.helmValues(), "ui.bannercontent") {
-		t.Error("banner expected in Helm values")
+	if values := env.helmValues(); !strings.Contains(values, "ui.bannercontent") || !strings.Contains(values, "15.01.2027") {
+		t.Errorf("banner with the date expected in Helm values, got %s", values)
 	}
 	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue || c.Reason != argocd.ReasonVersionDeprecated {
 		t.Errorf("Ready condition = %+v, want Ready=True/VersionDeprecated", c)
 	}
 }
 
-func TestCreateOrUpdate_DeadlinePassedForcesUpgrade(t *testing.T) {
-	expired := &apiv1alpha1.DeprecationNotice{DeprecatedVersion: "v3.5", UpgradeAfter: metav1.NewTime(testNow.Add(-time.Minute))}
-	env := newTestEnv(t, newCR("v3.5.6", expired), hrReady)
-	pc := pcWith(testVersion("v3.5.6", "10.4.2", true), testVersion("v3.6.0", "11.0.0", false), testVersion("v3.6.2", "11.0.1", false))
+func TestCreateOrUpdate_EndOfLifePassedForcesUpgrade(t *testing.T) {
+	env := newTestEnv(t, newCR("v3.5.6"), hrReady)
+	pc := pcWith(testVersion("v3.5.6", "10.4.2", eolPast), testVersion("v3.6.0", "11.0.0", ""), testVersion("v3.6.2", "11.0.1", ""))
 
-	obj, err := env.reconcile(pc)
-	if err != nil {
+	if _, err := env.reconcile(pc); err != nil {
 		t.Fatal(err)
 	}
 	if got := env.getCR().Spec.Version; got != "v3.6.2" {
@@ -223,15 +223,11 @@ func TestCreateOrUpdate_DeadlinePassedForcesUpgrade(t *testing.T) {
 	if strings.Contains(env.helmValues(), "ui.bannercontent") {
 		t.Error("no banner expected once the successor is installed")
 	}
-	if obj.Status.DeprecationNotice == nil {
-		t.Error("expired notice must be kept so a GitOps revert is upgraded again at once")
-	}
 }
 
 func TestCreateOrUpdate_BlockedKeepsVersion(t *testing.T) {
-	expired := &apiv1alpha1.DeprecationNotice{DeprecatedVersion: "v3.5", UpgradeAfter: metav1.NewTime(testNow.Add(-time.Minute))}
-	env := newTestEnv(t, newCR("v3.5.6", expired), hrReady)
-	pc := pcWith(testVersion("v3.5.6", "10.4.2", true))
+	env := newTestEnv(t, newCR("v3.5.6"), hrReady)
+	pc := pcWith(testVersion("v3.5.6", "10.4.2", eolPast))
 
 	obj, err := env.reconcile(pc)
 	if err != nil {
@@ -249,8 +245,8 @@ func TestCreateOrUpdate_BlockedKeepsVersion(t *testing.T) {
 }
 
 func TestCreateOrUpdate_ConcurrentTenantEditIsNotOverwritten(t *testing.T) {
-	env := newTestEnv(t, newCR("v3.5.4", nil), hrReady)
-	pc := pcWith(testVersion("v3.5.4", "10.4.0", false), testVersion("v3.5.6", "10.4.2", false), testVersion("v3.6.2", "11.0.1", false))
+	env := newTestEnv(t, newCR("v3.5.4"), hrReady)
+	pc := pcWith(testVersion("v3.5.4", "10.4.0", ""), testVersion("v3.5.6", "10.4.2", ""), testVersion("v3.6.2", "11.0.1", ""))
 
 	stale := env.getCR()
 	// The tenant moves to v3.6.2 after the controller read the object.
@@ -270,12 +266,11 @@ func TestCreateOrUpdate_ConcurrentTenantEditIsNotOverwritten(t *testing.T) {
 }
 
 func TestCreateOrUpdate_FailedUpgradeKeepsCR(t *testing.T) {
-	expired := &apiv1alpha1.DeprecationNotice{DeprecatedVersion: "v3.5", UpgradeAfter: metav1.NewTime(testNow.Add(-time.Minute))}
-	env := newTestEnv(t, newCR("v3.5.6", expired),
+	env := newTestEnv(t, newCR("v3.5.6"),
 		testCond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.UpgradeFailedReason, "pods not ready"),
 		testCond(fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
 	)
-	pc := pcWith(testVersion("v3.5.6", "10.4.2", true), testVersion("v3.6.2", "11.0.1", false))
+	pc := pcWith(testVersion("v3.5.6", "10.4.2", eolPast), testVersion("v3.6.2", "11.0.1", ""))
 
 	obj, err := env.reconcile(pc)
 	if err != nil {
@@ -294,8 +289,8 @@ func TestCreateOrUpdate_FailedUpgradeKeepsCR(t *testing.T) {
 }
 
 func TestCreateOrUpdate_InvalidProviderConfig(t *testing.T) {
-	env := newTestEnv(t, newCR("v3.5.4", nil), hrReady)
-	pc := pcWith(testVersion("v3.5.4", "10.4.0", true), testVersion("v3.5.6", "10.4.2", false))
+	env := newTestEnv(t, newCR("v3.5.4"), hrReady)
+	pc := pcWith(testVersion("v3.5.4", "10.4.0", "31.02.2027"), testVersion("v3.5.6", "10.4.2", ""))
 
 	obj, err := env.reconcile(pc)
 	if err != nil {
@@ -306,5 +301,44 @@ func TestCreateOrUpdate_InvalidProviderConfig(t *testing.T) {
 	}
 	if got := env.getCR().Spec.Version; got != "v3.5.4" {
 		t.Errorf("spec.version = %q, want unchanged", got)
+	}
+}
+
+// newTestEnvNotInstalled is newTestEnv for a brand-new instance: no
+// HelmRelease exists yet.
+func newTestEnvNotInstalled(t *testing.T, cr *apiv1alpha1.ArgoCD) *testEnv {
+	t.Helper()
+	env := newTestEnv(t, cr)
+	hr := &helmv2.HelmRelease{ObjectMeta: metav1.ObjectMeta{Name: "argocd", Namespace: testTenantNamespace}}
+	if err := env.platform.Delete(context.Background(), hr); err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+func TestCreateOrUpdate_NewInstanceAfterEndOfLifeStartsOnSuccessor(t *testing.T) {
+	env := newTestEnvNotInstalled(t, newCR("v3.5.6"))
+	pc := pcWith(testVersion("v3.5.6", "10.4.2", eolPast), testVersion("v3.6.2", "11.0.1", ""))
+
+	if _, err := env.reconcile(pc); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.getCR().Spec.Version; got != "v3.6.2" {
+		t.Errorf("spec.version = %q, want v3.6.2", got)
+	}
+	if got := env.ociTag(); got != "11.0.1" {
+		t.Errorf("chart tag = %q, want 11.0.1", got)
+	}
+}
+
+func TestCreateOrUpdate_NewInstanceBeforeEndOfLifeIsAllowed(t *testing.T) {
+	env := newTestEnvNotInstalled(t, newCR("v3.5.6"))
+	pc := pcWith(testVersion("v3.5.6", "10.4.2", eolFuture), testVersion("v3.6.2", "11.0.1", ""))
+
+	if _, err := env.reconcile(pc); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.ociTag(); got != "10.4.2" {
+		t.Errorf("chart tag = %q, want 10.4.2 (installed on its own version)", got)
 	}
 }

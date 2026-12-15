@@ -148,14 +148,14 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 	return r.reconcileEndpoint(ctx, provisioner, obj, decision)
 }
 
-// resolveVersion applies the version update strategy (argocd.ResolveVersion),
-// stores the deprecation notice in status and writes a changed version back
-// into spec.version. stop is true when the reconcile must end here; err is
-// then the error to return (nil for input errors that are only reported).
+// resolveVersion applies the version update strategy (argocd.ResolveVersion)
+// and writes a changed version back into spec.version. stop is true when the
+// reconcile must end here; err is then the error to return (nil for input
+// errors that are only reported in status).
 func (r *ArgoCDReconciler) resolveVersion(ctx context.Context, obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig) (argocd.VersionDecision, bool, error) {
 	log := logf.FromContext(ctx)
 
-	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, obj.Status.DeprecationNotice, r.now())
+	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, r.now())
 	if errors.Is(err, argocd.ErrVersionNotOffered) {
 		// Invalid user input: report it but do not requeue with an error, since
 		// retrying without a spec change would be futile.
@@ -171,7 +171,6 @@ func (r *ArgoCDReconciler) resolveVersion(ctx context.Context, obj *apiv1alpha1.
 		argocd.StatusFailed(obj, reasonInvalidProviderConfig, err.Error())
 		return decision, true, nil
 	}
-	obj.Status.DeprecationNotice = decision.Notice
 
 	if decision.Version.Version != obj.Spec.Version {
 		if err := r.updateSpecVersion(ctx, obj, decision.Version.Version); err != nil {

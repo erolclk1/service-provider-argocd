@@ -40,13 +40,12 @@ const (
 	vuV355, vuChart355 = "v3.5.5", "10.11.0"
 	vuV361, vuChart361 = "v3.6.1", "10.12.1"
 	vuV362, vuChart362 = "v3.6.2", "10.18.4"
-
-	operationAnnotation = "openmcp.cloud/operation"
 )
 
 // vuVersion builds a ProviderConfig version entry that runs the given image
-// tag. extra is deep-merged next to global (used to inject a broken value).
-func vuVersion(t *testing.T, version, chart string, deprecated bool, extra map[string]any) apiv1alpha1.ArgoCDVersion {
+// tag. endOfLife "" means no end-of-life date. extra is set next to global
+// (used to inject a broken value).
+func vuVersion(t *testing.T, version, chart, endOfLife string, extra map[string]any) apiv1alpha1.ArgoCDVersion {
 	t.Helper()
 	values := map[string]any{
 		"global": map[string]any{"image": map[string]any{"repository": imagesRepo, "tag": version}},
@@ -63,9 +62,14 @@ func vuVersion(t *testing.T, version, chart string, deprecated bool, extra map[s
 		ChartVersion: chart,
 		ChartURL:     ptr.To(testArgoCDChartURL),
 		Values:       &apiextensionsv1.JSON{Raw: raw},
-		Deprecated:   deprecated,
+		EndOfLife:    endOfLife,
 	}
 }
+
+// vuFuture and vuPast return end-of-life dates (dd.mm.yyyy) that lie safely
+// in the future or the past for the whole test run.
+func vuFuture() string { return time.Now().UTC().AddDate(0, 2, 0).Format(apiv1alpha1.EndOfLifeLayout) }
+func vuPast() string   { return time.Now().UTC().AddDate(0, 0, -2).Format(apiv1alpha1.EndOfLifeLayout) }
 
 // setProviderConfigVersions creates or updates the ProviderConfig with the
 // given versions and a short poll interval.
@@ -208,16 +212,16 @@ func (v vuClients) specIs(version, reason string) func(ctx context.Context) stri
 	}
 }
 
-func (v vuClients) bannerShown(want bool) func(ctx context.Context) string {
+func (v vuClients) bannerShown(want string) func(ctx context.Context) string {
 	return func(ctx context.Context) string {
 		data := v.argocdCM(ctx)
 		content := data["ui.bannercontent"]
 		switch {
-		case want && !strings.Contains(content, "v3.5 is no longer supported"):
-			return fmt.Sprintf("ui.bannercontent=%q", content)
-		case want && (data["ui.bannerpermanent"] != "true" || data["ui.bannerposition"] != "top"):
+		case want != "" && !strings.Contains(content, want):
+			return fmt.Sprintf("ui.bannercontent=%q, want it to contain %q", content, want)
+		case want != "" && (data["ui.bannerpermanent"] != "true" || data["ui.bannerposition"] != "top"):
 			return fmt.Sprintf("bannerpermanent=%q bannerposition=%q", data["ui.bannerpermanent"], data["ui.bannerposition"])
-		case !want && content != "":
+		case want == "" && content != "":
 			return fmt.Sprintf("banner still shown: %q", content)
 		}
 		return ""
@@ -239,51 +243,16 @@ func (v vuClients) updateCR(ctx context.Context, t *testing.T, mutate func(*apiv
 	}
 }
 
-// expireDeadline moves status.deprecationNotice.upgradeAfter into the past,
-// standing in for the end of the one-month notice. Reconciliation is paused
-// with the ignore annotation while the status is edited, so an in-flight
-// reconcile cannot write back a stale status.
-func (v vuClients) expireDeadline(ctx context.Context, t *testing.T) time.Time {
-	t.Helper()
-	v.updateCR(ctx, t, func(obj *apiv1alpha1.ArgoCD) {
-		if obj.Annotations == nil {
-			obj.Annotations = map[string]string{}
-		}
-		obj.Annotations[operationAnnotation] = "ignore"
-	})
-	time.Sleep(15 * time.Second) // let an in-flight reconcile finish
-
-	past := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		obj, err := v.cr(ctx)
-		if err != nil {
-			return err
-		}
-		if obj.Status.DeprecationNotice == nil {
-			return fmt.Errorf("no deprecationNotice to expire")
-		}
-		obj.Status.DeprecationNotice.UpgradeAfter = metav1.NewTime(past)
-		return v.onboarding.Status().Update(ctx, obj)
-	}); err != nil {
-		t.Fatalf("expiring deadline: %v", err)
-	}
-
-	v.updateCR(ctx, t, func(obj *apiv1alpha1.ArgoCD) {
-		delete(obj.Annotations, operationAnnotation)
-	})
-	return past
-}
-
 // TestVersionUpdates checks the version update strategy end to end with real
 // charts and images:
 //
 //  1. Install v3.5.4.
 //  2. A new patch v3.5.5 is rolled out automatically and written to spec.
 //  3. A new minor v3.6.1 alone does not trigger an upgrade.
-//  4. Deprecating v3.5 starts a one-month notice and shows the UI banner.
-//  5. Clearing the flag removes notice and banner; setting it again restarts.
-//  6. At the deadline with no supported successor the upgrade is blocked.
-//  7. Once v3.6 is supported, the instance moves to v3.6.1; banner removed.
+//  4. An end-of-life date on v3.5 shows the banner with the date.
+//  5. Removing the date removes the banner.
+//  6. Date passed, but the only higher line also has a date: blocked.
+//  7. Once v3.6 has no date, the instance moves to v3.6.1; banner removed.
 //  8. A GitOps-style revert of spec.version is upgraded again at once.
 //  9. A broken patch v3.6.2 fails, Flux rolls back, the CR is kept.
 //  10. Fixing the patch recovers to Ready on v3.6.2.
@@ -295,7 +264,7 @@ func TestVersionUpdates(t *testing.T) {
 			if err := apiv1alpha1.AddToScheme(c.Client().Resources().GetScheme()); err != nil {
 				t.Fatal(err)
 			}
-			setProviderConfigVersions(ctx, t, c, vuVersion(t, vuV354, vuChart354, false, nil))
+			setProviderConfigVersions(ctx, t, c, vuVersion(t, vuV354, vuChart354, "", nil))
 			return ctx
 		}).
 		Setup(providers.CreateMCP(versionUpdatesName, wait.WithTimeout(15*time.Minute))).
@@ -311,8 +280,8 @@ func TestVersionUpdates(t *testing.T) {
 		}).
 		Assess("2. new patch is rolled out automatically", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV354, vuChart354, false, nil),
-				vuVersion(t, vuV355, vuChart355, false, nil))
+				vuVersion(t, vuV354, vuChart354, "", nil),
+				vuVersion(t, vuV355, vuChart355, "", nil))
 			eventually(ctx, t, 10*time.Minute, "patch roll to v3.5.5", v.specIs(vuV355, ""))
 
 			repo := &sourcev1.OCIRepository{}
@@ -326,77 +295,41 @@ func TestVersionUpdates(t *testing.T) {
 		}).
 		Assess("3. a new minor alone does not upgrade", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV355, vuChart355, false, nil),
-				vuVersion(t, vuV361, vuChart361, false, nil))
+				vuVersion(t, vuV355, vuChart355, "", nil),
+				vuVersion(t, vuV361, vuChart361, "", nil))
 			stays(ctx, t, 45*time.Second, "no minor upgrade while supported", v.specIs(vuV355, ""))
 			return ctx
 		}).
-		Assess("4. deprecation starts the notice month and shows the banner", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
-			start := time.Now()
+		Assess("4. an end-of-life date shows the banner", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV355, vuChart355, true, nil),
-				vuVersion(t, vuV361, vuChart361, false, nil))
+				vuVersion(t, vuV355, vuChart355, vuFuture(), nil),
+				vuVersion(t, vuV361, vuChart361, "", nil))
 			eventually(ctx, t, 10*time.Minute, "Ready/VersionDeprecated on v3.5.5", v.specIs(vuV355, "VersionDeprecated"))
-			eventually(ctx, t, 5*time.Minute, "banner in argocd-cm", v.bannerShown(true))
-
-			obj, err := v.cr(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			n := obj.Status.DeprecationNotice
-			if n == nil || n.DeprecatedVersion != "v3.5" {
-				t.Fatalf("deprecationNotice = %+v, want v3.5", n)
-			}
-			// One calendar month: between 28 and 31 days after the flag was set.
-			if d := n.UpgradeAfter.Sub(start); d < 27*24*time.Hour || d > 32*24*time.Hour {
-				t.Errorf("upgradeAfter is %v after deprecation, want about one month", d)
-			}
+			eventually(ctx, t, 5*time.Minute, "banner with the date", v.bannerShown("v3.5 reaches its end of life on "+vuFuture()))
 			return ctx
 		}).
-		Assess("5. clearing the flag cancels notice and banner", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		Assess("5. removing the date removes the banner", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV355, vuChart355, false, nil),
-				vuVersion(t, vuV361, vuChart361, false, nil))
-			eventually(ctx, t, 5*time.Minute, "notice removed", func(ctx context.Context) string {
-				obj, err := v.cr(ctx)
-				if err != nil {
-					return err.Error()
-				}
-				if obj.Status.DeprecationNotice != nil {
-					return fmt.Sprintf("deprecationNotice=%+v", obj.Status.DeprecationNotice)
-				}
-				return ""
-			})
+				vuVersion(t, vuV355, vuChart355, "", nil),
+				vuVersion(t, vuV361, vuChart361, "", nil))
 			eventually(ctx, t, 10*time.Minute, "plain Ready on v3.5.5", v.specIs(vuV355, ""))
-			eventually(ctx, t, 5*time.Minute, "banner removed", v.bannerShown(false))
-
-			// Deprecate again (v3.6 too, so step 6 has no successor).
-			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV355, vuChart355, true, nil),
-				vuVersion(t, vuV361, vuChart361, true, nil))
-			eventually(ctx, t, 10*time.Minute, "new notice after re-deprecation", v.specIs(vuV355, "VersionDeprecated"))
+			eventually(ctx, t, 5*time.Minute, "banner removed", v.bannerShown(""))
 			return ctx
 		}).
-		Assess("6. deadline without a supported successor is blocked", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
-			v.expireDeadline(ctx, t)
-			eventually(ctx, t, 5*time.Minute, "Ready/UpgradeBlocked on v3.5.5", v.specIs(vuV355, "UpgradeBlocked"))
-			eventually(ctx, t, 2*time.Minute, "banner kept while blocked", v.bannerShown(true))
+		Assess("6. date passed without a higher line free of dates is blocked", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+			setProviderConfigVersions(ctx, t, c,
+				vuVersion(t, vuV355, vuChart355, vuPast(), nil),
+				vuVersion(t, vuV361, vuChart361, vuFuture(), nil))
+			eventually(ctx, t, 10*time.Minute, "Ready/UpgradeBlocked on v3.5.5", v.specIs(vuV355, "UpgradeBlocked"))
+			eventually(ctx, t, 5*time.Minute, "banner kept while blocked", v.bannerShown("v3.5 reached its end of life on "+vuPast()))
 			return ctx
 		}).
-		Assess("7. once a successor is supported, the instance moves to it", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
+		Assess("7. once v3.6 has no date, the instance moves to it", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV355, vuChart355, true, nil),
-				vuVersion(t, vuV361, vuChart361, false, nil))
+				vuVersion(t, vuV355, vuChart355, vuPast(), nil),
+				vuVersion(t, vuV361, vuChart361, "", nil))
 			eventually(ctx, t, 15*time.Minute, "forced upgrade to v3.6.1", v.specIs(vuV361, ""))
-			eventually(ctx, t, 5*time.Minute, "banner removed after move", v.bannerShown(false))
-
-			obj, err := v.cr(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n := obj.Status.DeprecationNotice; n == nil || n.DeprecatedVersion != "v3.5" || n.UpgradeAfter.After(time.Now()) {
-				t.Errorf("expired v3.5 notice must be kept after the move, got %+v", n)
-			}
+			eventually(ctx, t, 5*time.Minute, "banner removed after move", v.bannerShown(""))
 			return ctx
 		}).
 		Assess("8. a reverted spec.version is upgraded again at once", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
@@ -409,9 +342,6 @@ func TestVersionUpdates(t *testing.T) {
 				if obj.Spec.Version != vuV361 {
 					return fmt.Sprintf("spec.version=%s", obj.Spec.Version)
 				}
-				if n := obj.Status.DeprecationNotice; n == nil || n.UpgradeAfter.After(time.Now()) {
-					return fmt.Sprintf("a new notice month was granted: %+v", n)
-				}
 				return ""
 			})
 			eventually(ctx, t, 10*time.Minute, "Ready on v3.6.1", v.specIs(vuV361, ""))
@@ -422,8 +352,8 @@ func TestVersionUpdates(t *testing.T) {
 			// Helm upgrade fails fast and Flux rolls back after its retries.
 			broken := map[string]any{"server": map[string]any{"replicas": -1}}
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV361, vuChart361, false, nil),
-				vuVersion(t, vuV362, vuChart362, false, broken))
+				vuVersion(t, vuV361, vuChart361, "", nil),
+				vuVersion(t, vuV362, vuChart362, "", broken))
 			eventually(ctx, t, 20*time.Minute, "Failed/UpgradeFailed", func(ctx context.Context) string {
 				obj, err := v.cr(ctx)
 				if err != nil {
@@ -449,8 +379,8 @@ func TestVersionUpdates(t *testing.T) {
 		}).
 		Assess("10. fixing the patch recovers", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
-				vuVersion(t, vuV361, vuChart361, false, nil),
-				vuVersion(t, vuV362, vuChart362, false, nil))
+				vuVersion(t, vuV361, vuChart361, "", nil),
+				vuVersion(t, vuV362, vuChart362, "", nil))
 			eventually(ctx, t, 15*time.Minute, "Ready on v3.6.2", v.specIs(vuV362, ""))
 			return ctx
 		}).

@@ -9,8 +9,9 @@ func pcWith(versions ...ArgoCDVersion) *ProviderConfig {
 	return &ProviderConfig{Spec: ProviderConfigSpec{Versions: versions}}
 }
 
-func v(version string, deprecated bool) ArgoCDVersion {
-	return ArgoCDVersion{Version: version, ChartVersion: "chart-" + version, Deprecated: deprecated}
+// v builds a version entry; endOfLife "" means no end-of-life date.
+func v(version, endOfLife string) ArgoCDVersion {
+	return ArgoCDVersion{Version: version, ChartVersion: "chart-" + version, EndOfLife: endOfLife}
 }
 
 func TestParseVersion(t *testing.T) {
@@ -49,11 +50,11 @@ func TestMinorLine(t *testing.T) {
 
 func TestLatestPatch(t *testing.T) {
 	pc := pcWith(
-		v("v3.5.4", false),
-		v("v3.5.6", false),
-		v("v3.6.0", false),
-		v("v3.6.2", false),
-		v("custom-build", false),
+		v("v3.5.4", ""),
+		v("v3.5.6", ""),
+		v("v3.6.0", ""),
+		v("v3.6.2", ""),
+		v("custom-build", ""),
 	)
 	tests := []struct {
 		name      string
@@ -80,26 +81,28 @@ func TestLatestPatch(t *testing.T) {
 	}
 }
 
-func TestIsMinorDeprecated(t *testing.T) {
+func TestEndOfLife(t *testing.T) {
+	jan15 := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name    string
 		pc      *ProviderConfig
 		version string
-		want    bool
+		want    time.Time
+		found   bool
 		wantErr bool
 	}{
-		{"not deprecated", pcWith(v("v3.5.4", false), v("v3.5.6", false)), "v3.5.4", false, false},
-		{"deprecated", pcWith(v("v3.5.4", true), v("v3.5.6", true)), "v3.5.1", true, false},
-		{"other minor deprecated", pcWith(v("v3.5.4", false), v("v3.6.0", true)), "v3.5.4", false, false},
-		{"entries disagree", pcWith(v("v3.5.4", true), v("v3.5.6", false)), "v3.5.4", false, true},
-		{"no entries for minor", pcWith(v("v3.6.0", true)), "v3.5.4", false, false},
-		{"unparseable", pcWith(v("v3.5.4", true)), "custom", false, false},
+		{"no date", pcWith(v("v3.5.4", ""), v("v3.5.6", "")), "v3.5.4", time.Time{}, false, false},
+		{"date on one entry applies to the line", pcWith(v("v3.5.4", ""), v("v3.5.6", "15.01.2027")), "v3.5.1", jan15, true, false},
+		{"earliest date wins", pcWith(v("v3.5.4", "20.02.2027"), v("v3.5.6", "15.01.2027")), "v3.5.6", jan15, true, false},
+		{"other line has a date", pcWith(v("v3.5.4", ""), v("v3.6.0", "15.01.2027")), "v3.5.4", time.Time{}, false, false},
+		{"invalid calendar date", pcWith(v("v3.5.4", "31.02.2027")), "v3.5.4", time.Time{}, false, true},
+		{"unparseable version", pcWith(v("v3.5.4", "15.01.2027")), "custom", time.Time{}, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.pc.IsMinorDeprecated(tt.version)
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Fatalf("IsMinorDeprecated(%q) = %v, %v; want %v, err=%v", tt.version, got, err, tt.want, tt.wantErr)
+			got, found, err := tt.pc.EndOfLife(tt.version)
+			if (err != nil) != tt.wantErr || found != tt.found || !got.Equal(tt.want) {
+				t.Fatalf("EndOfLife(%q) = %v, %v, %v; want %v, %v, err=%v", tt.version, got, found, err, tt.want, tt.found, tt.wantErr)
 			}
 		})
 	}
@@ -115,40 +118,47 @@ func TestClosestSupportedUpgrade(t *testing.T) {
 	}{
 		{
 			name:    "next minor, newest patch",
-			pc:      pcWith(v("v3.5.6", true), v("v3.6.0", false), v("v3.6.2", false), v("v3.7.1", false)),
+			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.0", ""), v("v3.6.2", ""), v("v3.7.1", "")),
 			current: "v3.5.6",
 			want:    "v3.6.2",
 			ok:      true,
 		},
 		{
 			name:    "skips deprecated minor",
-			pc:      pcWith(v("v3.5.6", true), v("v3.6.2", true), v("v3.7.1", false)),
+			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.2", "01.01.2027"), v("v3.7.1", "")),
 			current: "v3.5.6",
 			want:    "v3.7.1",
 			ok:      true,
 		},
 		{
 			name:    "crosses major",
-			pc:      pcWith(v("v3.7.1", true), v("v4.0.3", false), v("v4.1.0", false)),
+			pc:      pcWith(v("v3.7.1", "01.01.2027"), v("v4.0.3", ""), v("v4.1.0", "")),
 			current: "v3.7.1",
 			want:    "v4.0.3",
 			ok:      true,
 		},
 		{
 			name:    "never downgrades",
-			pc:      pcWith(v("v3.4.9", false), v("v3.5.6", true)),
+			pc:      pcWith(v("v3.4.9", ""), v("v3.5.6", "01.01.2027")),
 			current: "v3.5.6",
 			ok:      false,
 		},
 		{
 			name:    "no supported successor",
-			pc:      pcWith(v("v3.5.6", true), v("v3.6.2", true)),
+			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.2", "01.01.2027")),
 			current: "v3.5.6",
 			ok:      false,
 		},
 		{
+			name:    "a date on any entry excludes the whole line",
+			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.0", ""), v("v3.6.2", "01.06.2027"), v("v3.7.1", "")),
+			current: "v3.5.6",
+			want:    "v3.7.1",
+			ok:      true,
+		},
+		{
 			name:    "unparseable current",
-			pc:      pcWith(v("v3.6.2", false)),
+			pc:      pcWith(v("v3.6.2", "")),
 			current: "custom",
 			ok:      false,
 		},
@@ -158,29 +168,6 @@ func TestClosestSupportedUpgrade(t *testing.T) {
 			got, ok := tt.pc.ClosestSupportedUpgrade(tt.current)
 			if ok != tt.ok || got.Version != tt.want {
 				t.Fatalf("ClosestSupportedUpgrade(%q) = %q, %v; want %q, %v", tt.current, got.Version, ok, tt.want, tt.ok)
-			}
-		})
-	}
-}
-
-func TestAddOneMonth(t *testing.T) {
-	cet := time.FixedZone("CET", 3600)
-	tests := []struct {
-		name string
-		in   time.Time
-		want time.Time
-	}{
-		{"mid month", time.Date(2026, 3, 15, 10, 30, 0, 0, time.UTC), time.Date(2026, 4, 15, 10, 30, 0, 0, time.UTC)},
-		{"jan 31 to feb 28", time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC), time.Date(2027, 2, 28, 12, 0, 0, 0, time.UTC)},
-		{"jan 31 leap year", time.Date(2028, 1, 31, 12, 0, 0, 0, time.UTC), time.Date(2028, 2, 29, 12, 0, 0, 0, time.UTC)},
-		{"may 31 to june 30", time.Date(2026, 5, 31, 0, 0, 0, 0, time.UTC), time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC)},
-		{"december to january", time.Date(2026, 12, 15, 8, 0, 0, 0, time.UTC), time.Date(2027, 1, 15, 8, 0, 0, 0, time.UTC)},
-		{"converts to UTC", time.Date(2026, 4, 1, 0, 30, 0, 0, cet), time.Date(2026, 4, 30, 23, 30, 0, 0, time.UTC)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := AddOneMonth(tt.in); !got.Equal(tt.want) {
-				t.Fatalf("AddOneMonth(%v) = %v, want %v", tt.in, got, tt.want)
 			}
 		})
 	}
