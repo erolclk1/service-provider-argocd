@@ -32,8 +32,6 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openmcp-project/controller-utils/pkg/clusters"
 	ctrlutils "github.com/openmcp-project/controller-utils/pkg/controller"
@@ -76,16 +74,6 @@ type ArgoCDReconciler struct {
 	PlatformCluster *clusters.Cluster
 	// PodNamespace is the namespace where this controller is deployed in.
 	PodNamespace string
-	// Now returns the current time. It defaults to time.Now and is only
-	// overridden in tests.
-	Now func() time.Time
-}
-
-func (r *ArgoCDReconciler) now() time.Time {
-	if r.Now != nil {
-		return r.Now()
-	}
-	return time.Now()
 }
 
 // CreateOrUpdate provisions (or converges) ArgoCD for the given resource. It is
@@ -139,13 +127,13 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 	// for, so the resource is Ready as soon as ArgoCD is installed.
 	if obj.Spec.Exposure == nil {
 		obj.Status.Endpoint = ""
-		markReady(obj, decision)
+		serviceprovider.StatusReady(obj)
 		return ctrl.Result{}, nil
 	}
 
 	// Exposure was requested: publish the endpoint and mark Ready only once it
 	// is actually reachable.
-	return r.reconcileEndpoint(ctx, provisioner, obj, decision)
+	return r.reconcileEndpoint(ctx, provisioner, obj)
 }
 
 // resolveVersion applies the version update strategy (argocd.ResolveVersion)
@@ -155,7 +143,7 @@ func (r *ArgoCDReconciler) CreateOrUpdate(ctx context.Context, obj *apiv1alpha1.
 func (r *ArgoCDReconciler) resolveVersion(ctx context.Context, obj *apiv1alpha1.ArgoCD, pc *apiv1alpha1.ProviderConfig) (argocd.VersionDecision, bool, error) {
 	log := logf.FromContext(ctx)
 
-	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, r.now())
+	decision, err := argocd.ResolveVersion(pc, obj.Spec.Version, time.Now())
 	if errors.Is(err, argocd.ErrVersionNotOffered) {
 		// Invalid user input: report it but do not requeue with an error, since
 		// retrying without a spec change would be futile.
@@ -235,28 +223,11 @@ func (r *ArgoCDReconciler) updateSpecVersion(ctx context.Context, obj *apiv1alph
 	return r.OnboardingCluster.Client().Patch(ctx, patched, client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{}))
 }
 
-// markReady marks the resource Ready. While the version is deprecated or its
-// upgrade is blocked, the Ready condition carries that reason and message.
-func markReady(obj *apiv1alpha1.ArgoCD, d argocd.VersionDecision) {
-	serviceprovider.StatusReady(obj)
-	reason, message := argocd.ReadyMessage(d)
-	if reason == "" {
-		return
-	}
-	meta.SetStatusCondition(obj.GetConditions(), metav1.Condition{
-		Type:               serviceprovider.ServiceProviderConditionReady,
-		Status:             metav1.ConditionTrue,
-		ObservedGeneration: obj.GetGeneration(),
-		Reason:             reason,
-		Message:            message,
-	})
-}
-
 // reconcileEndpoint resolves the requested external endpoint. Once the
 // LoadBalancer address and managed TLS certificate are in place it publishes the
 // endpoint on the status and marks the resource Ready; until then it reports
 // progress and requeues. It is only called when exposure is requested.
-func (r *ArgoCDReconciler) reconcileEndpoint(ctx context.Context, provisioner *argocd.Provisioner, obj *apiv1alpha1.ArgoCD, decision argocd.VersionDecision) (ctrl.Result, error) {
+func (r *ArgoCDReconciler) reconcileEndpoint(ctx context.Context, provisioner *argocd.Provisioner, obj *apiv1alpha1.ArgoCD) (ctrl.Result, error) {
 	endpoint, ready, err := provisioner.Endpoint(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -270,7 +241,7 @@ func (r *ArgoCDReconciler) reconcileEndpoint(ctx context.Context, provisioner *a
 	}
 
 	obj.Status.Endpoint = endpoint
-	markReady(obj, decision)
+	serviceprovider.StatusReady(obj)
 	return ctrl.Result{}, nil
 }
 

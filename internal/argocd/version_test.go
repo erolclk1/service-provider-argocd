@@ -67,8 +67,8 @@ func TestResolveVersion(t *testing.T) {
 			if got.Version.Version != tt.wantVersion {
 				t.Errorf("version = %q, want %q", got.Version.Version, tt.wantVersion)
 			}
-			if got.ShowBanner != tt.wantBanner {
-				t.Errorf("showBanner = %v, want %v", got.ShowBanner, tt.wantBanner)
+			if showBanner := got.Line != ""; showBanner != tt.wantBanner {
+				t.Errorf("showBanner = %v, want %v", showBanner, tt.wantBanner)
 			}
 			if got.Blocked != tt.wantBlocked {
 				t.Errorf("blocked = %v, want %v", got.Blocked, tt.wantBlocked)
@@ -77,29 +77,23 @@ func TestResolveVersion(t *testing.T) {
 	}
 }
 
-func TestBannerAndReadyMessage(t *testing.T) {
+func TestBannerMessage(t *testing.T) {
 	eol := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name       string
 		d          VersionDecision
 		wantBanner string
-		wantReason string
 	}{
-		{"supported", VersionDecision{}, "", ""},
-		{"end of life scheduled", VersionDecision{Line: "v3.5", EndOfLife: eol, ShowBanner: true},
-			"Argo CD v3.5 reaches its end of life on 15.01.2027. Please update spec.version of your ArgoCD resource to a supported version before that date. After that date it is upgraded automatically.",
-			ReasonVersionDeprecated},
-		{"blocked", VersionDecision{Line: "v3.5", EndOfLife: eol, ShowBanner: true, Blocked: true},
-			"Argo CD v3.5 reached its end of life on 15.01.2027. Please update spec.version of your ArgoCD resource to a supported version.",
-			ReasonUpgradeBlocked},
+		{"supported", VersionDecision{}, ""},
+		{"end of life scheduled", VersionDecision{Line: "v3.5", EndOfLife: eol},
+			"Argo CD v3.5 reaches its end of life on 15.01.2027. Please update spec.version of your ArgoCD resource to a supported version before that date. After that date it is upgraded automatically."},
+		{"blocked", VersionDecision{Line: "v3.5", EndOfLife: eol, Blocked: true},
+			"Argo CD v3.5 reached its end of life on 15.01.2027. Please update spec.version of your ArgoCD resource to a supported version."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := BannerMessage(tt.d); got != tt.wantBanner {
 				t.Errorf("BannerMessage() = %q\nwant %q", got, tt.wantBanner)
-			}
-			if reason, _ := ReadyMessage(tt.d); reason != tt.wantReason {
-				t.Errorf("ReadyMessage() reason = %q, want %q", reason, tt.wantReason)
 			}
 		})
 	}

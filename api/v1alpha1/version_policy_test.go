@@ -124,7 +124,7 @@ func TestClosestSupportedUpgrade(t *testing.T) {
 			ok:      true,
 		},
 		{
-			name:    "skips deprecated minor",
+			name:    "skips minor with end-of-life date",
 			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.2", "01.01.2027"), v("v3.7.1", "")),
 			current: "v3.5.6",
 			want:    "v3.7.1",

@@ -201,7 +201,7 @@ Version strings such as `v3.5.4` are compared as `MAJOR.MINOR.PATCH`; the `v` pr
 
 1. **New patch:** change the entry (e.g. `v3.5.1` to `v3.5.2`) or add a new one. Tenants on that minor line move to it on the next reconcile.
 2. **End of life:** set `endOfLife: "dd.mm.yyyy"` on the minor line. One entry is enough; if entries of the same line have different dates, the earliest applies. Choose the date to give tenants enough time (e.g. one month or more).
-3. Before the date, make sure a higher minor line **without** an `endOfLife` date is offered. Otherwise the upgrade is blocked (see below).
+3. Before the date, make sure a higher minor line **without** an `endOfLife` date is offered. Otherwise the upgrade is blocked: the instance keeps running on its version and the banner stays.
 4. Keep the entries of the ending line until all tenants have moved. Deleting them does not move anyone: tenants still on that line get `InvalidVersion` and keep running.
 5. To cancel, remove the date. The banner disappears and no upgrade happens. An upgrade that already happened is not undone.
 
@@ -217,7 +217,7 @@ spec:
 
 ### Tenant process
 
-1. When your version line has an end-of-life date, the Argo CD UI shows a banner with the date, and the `Ready` condition has reason `VersionDeprecated` with the date in its message.
+1. When your version line has an end-of-life date, the Argo CD UI shows a banner with the date.
 2. Update `spec.version` to a supported version before that date. Review the upstream upgrade notes first, especially for a new major version.
 3. If you do nothing, the provider upgrades the instance on that date and writes the new version into `spec.version`.
 
@@ -229,8 +229,6 @@ If the `ArgoCD` resource is managed by GitOps, also update `spec.version` in Git
 
 | `Ready` reason | Meaning |
 | -------------- | ------- |
-| `VersionDeprecated` | Ready. The version line has an end-of-life date; update before the date in the message. |
-| `UpgradeBlocked` | Ready. The end-of-life date has passed, but no higher minor line without a date is offered. The instance keeps running and the banner stays. |
 | `UpgradeFailed` | Failed. Flux could not complete the upgrade and rolled back to the previous version after its retries. `spec.version` keeps the target. The `ArgoCD` resource is never deleted because of this. |
 | `InvalidVersion` | Failed. The requested minor line is not offered. A running instance is left unchanged. |
 | `InvalidProviderConfig` | Failed. An `endOfLife` value is not a valid date (e.g. `31.02.2027`). |

@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	fluxmeta "github.com/fluxcd/pkg/apis/meta"
@@ -22,7 +21,6 @@ import (
 	clusteraccess "github.com/openmcp-project/opencontrolplane-runtime/pkg/serviceprovider/clusteraccess"
 
 	apiv1alpha1 "github.com/openmcp-project/service-provider-argocd/api/v1alpha1"
-	"github.com/openmcp-project/service-provider-argocd/internal/argocd"
 )
 
 const (
@@ -31,12 +29,10 @@ const (
 	testCRName          = "my-argocd"
 )
 
-var testNow = time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-
-// End-of-life dates relative to testNow.
+// End-of-life dates that are always in the future or the past.
 const (
-	eolFuture = "15.01.2027"
-	eolPast   = "01.12.2026"
+	eolFuture = "31.12.2999"
+	eolPast   = "01.01.2000"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
@@ -93,7 +89,6 @@ func newTestEnv(t *testing.T, cr *apiv1alpha1.ArgoCD, hrConditions ...metav1.Con
 			OnboardingCluster: clusters.NewTestClusterFromClient("onboarding", onboarding),
 			PlatformCluster:   clusters.NewTestClusterFromClient("platform", platform),
 			PodNamespace:      "sp-argocd",
-			Now:               func() time.Time { return testNow },
 		},
 		clusterCtx: clusteraccess.ClusterContext{
 			MCPCluster:         clusters.NewTestClusterFromClient("mcp", mcp),
@@ -180,8 +175,8 @@ func TestCreateOrUpdate_PatchRollRewritesSpec(t *testing.T) {
 	if repo.Spec.LayerSelector == nil || repo.Spec.LayerSelector.MediaType != "application/vnd.cncf.helm.chart.content.v1.tar+gzip" {
 		t.Errorf("layerSelector = %+v, want the Helm chart content layer", repo.Spec.LayerSelector)
 	}
-	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue || c.Reason == argocd.ReasonVersionDeprecated {
-		t.Errorf("Ready condition = %+v, want plain Ready=True", c)
+	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready condition = %+v, want Ready=True", c)
 	}
 	if strings.Contains(env.helmValues(), "ui.bannercontent") {
 		t.Error("no banner expected for a supported version")
@@ -199,11 +194,11 @@ func TestCreateOrUpdate_EndOfLifeShowsBanner(t *testing.T) {
 	if got := env.getCR().Spec.Version; got != "v3.5.6" {
 		t.Errorf("spec.version = %q, want unchanged v3.5.6 before the end-of-life date", got)
 	}
-	if values := env.helmValues(); !strings.Contains(values, "ui.bannercontent") || !strings.Contains(values, "15.01.2027") {
+	if values := env.helmValues(); !strings.Contains(values, "ui.bannercontent") || !strings.Contains(values, eolFuture) {
 		t.Errorf("banner with the date expected in Helm values, got %s", values)
 	}
-	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue || c.Reason != argocd.ReasonVersionDeprecated {
-		t.Errorf("Ready condition = %+v, want Ready=True/VersionDeprecated", c)
+	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready condition = %+v, want Ready=True", c)
 	}
 }
 
@@ -236,8 +231,8 @@ func TestCreateOrUpdate_BlockedKeepsVersion(t *testing.T) {
 	if got := env.getCR().Spec.Version; got != "v3.5.6" {
 		t.Errorf("spec.version = %q, want unchanged v3.5.6", got)
 	}
-	if c := readyCond(obj); c == nil || c.Reason != argocd.ReasonUpgradeBlocked {
-		t.Errorf("Ready condition = %+v, want reason UpgradeBlocked", c)
+	if c := readyCond(obj); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready condition = %+v, want Ready=True", c)
 	}
 	if !strings.Contains(env.helmValues(), "ui.bannercontent") {
 		t.Error("banner must stay while blocked")

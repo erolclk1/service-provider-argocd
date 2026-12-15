@@ -44,18 +44,16 @@ const (
 	labelServerValue = "server"
 
 	// managedByLabel is the standard Kubernetes "managed-by" label key.
-	// managedByArgoCDValue is used on core ArgoCD Flux resources and on the
-	// image pull secrets copied to the MCP, so they can be found for pruning.
-	//
-	// Note: opencontrolplane-runtime (v1.4.2) does not watch HelmReleases and
-	// never deletes an ArgoCD CR because its HelmRelease failed. A failed
-	// upgrade is rolled back by Flux and reported as UpgradeFailed. Re-check
-	// this when bumping the runtime.
+	// managedByArgoCDValue is used on core ArgoCD Flux resources and is watched
+	// by the opencontrolplane-runtime framework: a HelmRelease with this label
+	// entering a Failed state causes the framework to delete the owning ArgoCD CR.
 	managedByLabel       = "app.kubernetes.io/managed-by"
 	managedByArgoCDValue = "service-provider-argocd"
 
-	// managedByReloaderValue is used exclusively on Reloader addon resources,
-	// so they can be told apart from the core ArgoCD resources.
+	// managedByReloaderValue is used exclusively on Reloader addon resources.
+	// It is intentionally different from managedByArgoCDValue so the framework's
+	// watch never sees Reloader HelmRelease failures and never cascades them into
+	// ArgoCD CR deletion.
 	managedByReloaderValue = "service-provider-argocd-reloader"
 
 	// caBundleLabel is stamped on Secrets synced into tenant namespaces by
@@ -76,7 +74,7 @@ const (
 	// (.prov) layer first, which breaks the artifact.
 	helmChartLayerMediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 
-	// valueTrue is the string "true", used as a label value and in Helm values.
+	// valueTrue is the string "true" used in the banner Helm values.
 	valueTrue = "true"
 )
 

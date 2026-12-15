@@ -184,9 +184,8 @@ func stays(ctx context.Context, t *testing.T, period time.Duration, what string,
 	}
 }
 
-// specIs checks spec.version, Ready=True with the given reason ("" = any
-// reason except the deprecation ones) and the running server image.
-func (v vuClients) specIs(version, reason string) func(ctx context.Context) string {
+// specIs checks spec.version, Ready=True and the running server image.
+func (v vuClients) specIs(version string) func(ctx context.Context) string {
 	return func(ctx context.Context) string {
 		obj, err := v.cr(ctx)
 		if err != nil {
@@ -198,12 +197,6 @@ func (v vuClients) specIs(version, reason string) func(ctx context.Context) stri
 		cond := readyCondition(obj)
 		if cond == nil || cond.Status != metav1.ConditionTrue {
 			return fmt.Sprintf("Ready=%+v", cond)
-		}
-		if reason != "" && cond.Reason != reason {
-			return fmt.Sprintf("Ready reason=%s", cond.Reason)
-		}
-		if reason == "" && (cond.Reason == "VersionDeprecated" || cond.Reason == "UpgradeBlocked") {
-			return fmt.Sprintf("Ready reason=%s", cond.Reason)
 		}
 		if img := v.serverImage(ctx); img != imagesRepo+":"+version {
 			return fmt.Sprintf("server image=%q", img)
@@ -275,14 +268,14 @@ func TestVersionUpdates(t *testing.T) {
 			if err := v.onboarding.Create(ctx, obj); err != nil {
 				t.Fatalf("creating ArgoCD CR: %v", err)
 			}
-			eventually(ctx, t, 15*time.Minute, "v3.5.4 Ready", v.specIs(vuV354, ""))
+			eventually(ctx, t, 15*time.Minute, "v3.5.4 Ready", v.specIs(vuV354))
 			return ctx
 		}).
 		Assess("2. new patch is rolled out automatically", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV354, vuChart354, "", nil),
 				vuVersion(t, vuV355, vuChart355, "", nil))
-			eventually(ctx, t, 10*time.Minute, "patch roll to v3.5.5", v.specIs(vuV355, ""))
+			eventually(ctx, t, 10*time.Minute, "patch roll to v3.5.5", v.specIs(vuV355))
 
 			repo := &sourcev1.OCIRepository{}
 			if err := v.platform.Get(ctx, client.ObjectKey{Name: "argocd", Namespace: stableTenantNamespace(t, versionUpdatesName, "default")}, repo); err != nil {
@@ -297,14 +290,14 @@ func TestVersionUpdates(t *testing.T) {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV355, vuChart355, "", nil),
 				vuVersion(t, vuV361, vuChart361, "", nil))
-			stays(ctx, t, 45*time.Second, "no minor upgrade while supported", v.specIs(vuV355, ""))
+			stays(ctx, t, 45*time.Second, "no minor upgrade while supported", v.specIs(vuV355))
 			return ctx
 		}).
 		Assess("4. an end-of-life date shows the banner", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV355, vuChart355, vuFuture(), nil),
 				vuVersion(t, vuV361, vuChart361, "", nil))
-			eventually(ctx, t, 10*time.Minute, "Ready/VersionDeprecated on v3.5.5", v.specIs(vuV355, "VersionDeprecated"))
+			eventually(ctx, t, 10*time.Minute, "Ready on v3.5.5", v.specIs(vuV355))
 			eventually(ctx, t, 5*time.Minute, "banner with the date", v.bannerShown("v3.5 reaches its end of life on "+vuFuture()))
 			return ctx
 		}).
@@ -312,7 +305,7 @@ func TestVersionUpdates(t *testing.T) {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV355, vuChart355, "", nil),
 				vuVersion(t, vuV361, vuChart361, "", nil))
-			eventually(ctx, t, 10*time.Minute, "plain Ready on v3.5.5", v.specIs(vuV355, ""))
+			eventually(ctx, t, 10*time.Minute, "Ready on v3.5.5", v.specIs(vuV355))
 			eventually(ctx, t, 5*time.Minute, "banner removed", v.bannerShown(""))
 			return ctx
 		}).
@@ -320,7 +313,7 @@ func TestVersionUpdates(t *testing.T) {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV355, vuChart355, vuPast(), nil),
 				vuVersion(t, vuV361, vuChart361, vuFuture(), nil))
-			eventually(ctx, t, 10*time.Minute, "Ready/UpgradeBlocked on v3.5.5", v.specIs(vuV355, "UpgradeBlocked"))
+			eventually(ctx, t, 10*time.Minute, "Ready on v3.5.5 (blocked)", v.specIs(vuV355))
 			eventually(ctx, t, 5*time.Minute, "banner kept while blocked", v.bannerShown("v3.5 reached its end of life on "+vuPast()))
 			return ctx
 		}).
@@ -328,7 +321,7 @@ func TestVersionUpdates(t *testing.T) {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV355, vuChart355, vuPast(), nil),
 				vuVersion(t, vuV361, vuChart361, "", nil))
-			eventually(ctx, t, 15*time.Minute, "forced upgrade to v3.6.1", v.specIs(vuV361, ""))
+			eventually(ctx, t, 15*time.Minute, "forced upgrade to v3.6.1", v.specIs(vuV361))
 			eventually(ctx, t, 5*time.Minute, "banner removed after move", v.bannerShown(""))
 			return ctx
 		}).
@@ -344,7 +337,7 @@ func TestVersionUpdates(t *testing.T) {
 				}
 				return ""
 			})
-			eventually(ctx, t, 10*time.Minute, "Ready on v3.6.1", v.specIs(vuV361, ""))
+			eventually(ctx, t, 10*time.Minute, "Ready on v3.6.1", v.specIs(vuV361))
 			return ctx
 		}).
 		Assess("9. a failed patch upgrade is rolled back and the CR is kept", func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {
@@ -381,7 +374,7 @@ func TestVersionUpdates(t *testing.T) {
 			setProviderConfigVersions(ctx, t, c,
 				vuVersion(t, vuV361, vuChart361, "", nil),
 				vuVersion(t, vuV362, vuChart362, "", nil))
-			eventually(ctx, t, 15*time.Minute, "Ready on v3.6.2", v.specIs(vuV362, ""))
+			eventually(ctx, t, 15*time.Minute, "Ready on v3.6.2", v.specIs(vuV362))
 			return ctx
 		}).
 		Teardown(func(ctx context.Context, t *testing.T, c *envconf.Config) context.Context {

@@ -799,7 +799,7 @@ func TestBuildValues_OperatorDeepMergesSharedNestedKey(t *testing.T) {
 
 func TestBuildValues_Banner(t *testing.T) {
 	// Operator sets its own banner and another argocd-cm key; exposure adds
-	// "url". The deprecation banner must win on its keys and keep the others.
+	// "url". The end-of-life banner must win on its keys and keep the others.
 	operator := rawValues(t, map[string]any{
 		"configs": map[string]any{"cm": map[string]any{
 			"ui.bannercontent": "operator banner",
@@ -840,6 +840,6 @@ func TestBuildValues_NoBanner(t *testing.T) {
 		t.Errorf("ui.bannercontent = %v, want operator banner unchanged", cm["ui.bannercontent"])
 	}
 	if _, ok := cm["ui.bannerpermanent"]; ok {
-		t.Error("ui.bannerpermanent must not be set without a deprecation banner")
+		t.Error("ui.bannerpermanent must not be set without an end-of-life banner")
 	}
 }

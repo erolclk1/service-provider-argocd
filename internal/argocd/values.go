@@ -92,9 +92,9 @@ func ImagePullSecretNames(values *apiextensionsv1.JSON) ([]string, error) {
 // exposure fragment derived from the ArgoCD request and, when a custom CA is provided,
 // injects it into ArgoCD's trusted-certificate configuration. Precedence (lowest to highest):
 //
-//	client values (spec.valuesFrom + spec.values)  <  operator values (ProviderConfig) <  vault plugin fragment  <  exposure fragment  <  CA fragment  <  deprecation banner
+//	client values (spec.valuesFrom + spec.values)  <  operator values (ProviderConfig) <  vault plugin fragment  <  exposure fragment  <  CA fragment  <  end-of-life banner
 //
-// banner is the deprecation warning shown in the Argo CD UI; empty means none.
+// banner is the end-of-life warning shown in the Argo CD UI; empty means none.
 // clientValues must be pre-resolved by ResolveClientValues before being passed
 // in. A nil result means "no values", which is a valid input for a HelmRelease.
 func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version, banner string) (*apiextensionsv1.JSON, error) {

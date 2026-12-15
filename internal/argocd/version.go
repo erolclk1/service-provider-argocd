@@ -8,12 +8,6 @@ import (
 	apiv1alpha1 "github.com/openmcp-project/service-provider-argocd/api/v1alpha1"
 )
 
-// Ready condition reasons used while the version in use has an end-of-life date.
-const (
-	ReasonVersionDeprecated = "VersionDeprecated"
-	ReasonUpgradeBlocked    = "UpgradeBlocked"
-)
-
 // ErrVersionNotOffered means the requested version (or a newer patch of it)
 // is not offered by the ProviderConfig.
 var ErrVersionNotOffered = errors.New("version not offered")
@@ -28,8 +22,6 @@ type VersionDecision struct {
 	Line string
 	// EndOfLife is the end-of-life date of Line.
 	EndOfLife time.Time
-	// ShowBanner is true while a version with an end-of-life date is running.
-	ShowBanner bool
 	// Blocked is true when the end-of-life date has passed but no newer
 	// minor line without an end-of-life date exists. The current version
 	// keeps running.
@@ -63,11 +55,11 @@ func ResolveVersion(pc *apiv1alpha1.ProviderConfig, requested string, now time.T
 	line, _ := apiv1alpha1.MinorLine(version.Version)
 
 	if now.Before(eol) {
-		return VersionDecision{Version: version, Line: line, EndOfLife: eol, ShowBanner: true}, nil
+		return VersionDecision{Version: version, Line: line, EndOfLife: eol}, nil
 	}
 	target, ok := pc.ClosestSupportedUpgrade(version.Version)
 	if !ok {
-		return VersionDecision{Version: version, Line: line, EndOfLife: eol, ShowBanner: true, Blocked: true}, nil
+		return VersionDecision{Version: version, Line: line, EndOfLife: eol, Blocked: true}, nil
 	}
 	return VersionDecision{Version: target}, nil
 }
@@ -75,7 +67,7 @@ func ResolveVersion(pc *apiv1alpha1.ProviderConfig, requested string, now time.T
 // BannerMessage returns the text for the Argo CD UI banner, or "" when no
 // banner should be shown.
 func BannerMessage(d VersionDecision) string {
-	if !d.ShowBanner {
+	if d.Line == "" {
 		return ""
 	}
 	date := d.EndOfLife.Format(apiv1alpha1.EndOfLifeLayout)
@@ -85,17 +77,4 @@ func BannerMessage(d VersionDecision) string {
 	}
 	return fmt.Sprintf("Argo CD %s reaches its end of life on %s. Please update spec.version of your ArgoCD resource to a supported version before that date. After that date it is upgraded automatically.",
 		d.Line, date)
-}
-
-// ReadyMessage returns the Ready condition reason and message for a decision,
-// or empty strings when the default Ready condition should be used.
-func ReadyMessage(d VersionDecision) (reason, message string) {
-	if !d.ShowBanner {
-		return "", ""
-	}
-	date := d.EndOfLife.Format(apiv1alpha1.EndOfLifeLayout)
-	if d.Blocked {
-		return ReasonUpgradeBlocked, fmt.Sprintf("version line %s reached its end of life on %s, but no newer supported version is offered", d.Line, date)
-	}
-	return ReasonVersionDeprecated, fmt.Sprintf("version line %s reaches its end of life on %s; update spec.version before that date, otherwise it is upgraded automatically", d.Line, date)
 }
