@@ -73,9 +73,6 @@ const (
 	// takes the first layer, and some published charts put the provenance
 	// (.prov) layer first, which breaks the artifact.
 	helmChartLayerMediaType = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
-
-	// valueTrue is the string "true" used in the banner Helm values.
-	valueTrue = "true"
 )
 
 // imagePullSecretManagedByValue marks Secrets that this provider has copied

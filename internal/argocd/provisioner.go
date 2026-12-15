@@ -101,8 +101,7 @@ type ProvisionerConfig struct {
 	VaultPluginRegistry     string
 	VaultPluginTag          string
 	VaultPluginOpenSource   bool
-	// Banner is the end-of-life warning shown in the Argo CD UI; empty means none.
-	Banner string
+	Banner                  string
 }
 
 // NewProvisioner constructs a Provisioner, applying the default target
