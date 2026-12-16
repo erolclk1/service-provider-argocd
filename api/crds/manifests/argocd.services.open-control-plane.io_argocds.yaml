@@ -157,7 +157,9 @@ spec:
               version:
                 description: |-
                   Version selects which ArgoCD version to install. The value must match one
-                  of the versions declared in the ProviderConfig's spec.versions list.
+                  of the versions declared in the ProviderConfig's spec.versions list, e.g.
+                  a minor line such as "v3.5". The provider may update this field when the
+                  version reaches its end of life.
                 minLength: 1
                 type: string
             required:
@@ -239,6 +241,13 @@ spec:
                 type: integer
               phase:
                 description: Phase is the current phase of the resource.
+                type: string
+              version:
+                description: |-
+                  Version is the Argo CD image tag that is running (global.image.tag of
+                  the selected ProviderConfig version, e.g. "v3.5.6"). It is set once the
+                  release is ready and keeps its value while an upgrade is in progress or
+                  has failed.
                 type: string
             required:
             - observedGeneration

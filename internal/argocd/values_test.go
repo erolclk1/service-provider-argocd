@@ -843,3 +843,69 @@ func TestBuildValues_NoBanner(t *testing.T) {
 		t.Error("ui.bannerpermanent must not be set without an end-of-life banner")
 	}
 }
+
+func TestMergeVaultPlugin_UsesImageTagNotVersion(t *testing.T) {
+	// The ProviderConfig version is a minor line ("v3.5"), which is not an
+	// image tag. The sidecars must use global.image.tag instead.
+	tests := []struct {
+		name    string
+		values  map[string]any
+		version string
+		want    string
+	}{
+		{
+			name:    "tag from values",
+			values:  map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd", "tag": "v3.5.6"}}},
+			version: "v3.5",
+			want:    "quay.io/argoproj/argocd:v3.5.6",
+		},
+		{
+			name:    "no tag in values: falls back to the version",
+			values:  map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd"}}},
+			version: "v3.5.4",
+			want:    "quay.io/argoproj/argocd:v3.5.4",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := mergeVaultPlugin(tt.values, vaultPluginValues{enabled: true, openSource: true, namespace: "argocd", registry: "registry.example/avp", tag: "1.0.0"}, tt.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(tt.values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(raw, []byte(tt.want+`"`)) {
+				t.Errorf("merged values do not contain image %q", tt.want)
+			}
+			if tt.version == "v3.5" && bytes.Contains(raw, []byte("argocd:v3.5\"")) {
+				t.Error("sidecar image must not use the minor line as tag")
+			}
+		})
+	}
+}
+
+func TestImageTag(t *testing.T) {
+	raw := func(s string) *apiextensionsv1.JSON { return &apiextensionsv1.JSON{Raw: []byte(s)} }
+	tests := []struct {
+		name   string
+		values *apiextensionsv1.JSON
+		want   string
+	}{
+		{"nil", nil, ""},
+		{"empty", &apiextensionsv1.JSON{}, ""},
+		{"tag set", raw(`{"global":{"image":{"tag":"v3.5.6"}}}`), "v3.5.6"},
+		{"no tag", raw(`{"global":{"image":{"repository":"r"}}}`), ""},
+		{"no global", raw(`{"server":{}}`), ""},
+		{"tag is not a string", raw(`{"global":{"image":{"tag":3}}}`), ""},
+		{"invalid json", raw(`{`), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ImageTag(tt.values); got != tt.want {
+				t.Errorf("ImageTag() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

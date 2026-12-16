@@ -83,12 +83,13 @@ spec:
 
 | Field                    | Type   | Description                                                                           |
 | ------------------------ | ------ | ------------------------------------------------------------------------------------- |
-| `spec.version`           | string | The Argo CD version to install (e.g. `v3.5.4`). Its minor line must be offered by the `ProviderConfig`. The provider may update this field, see [Version update strategy](#version-update-strategy). |
+| `spec.version`           | string | The Argo CD version to install. Must match a version defined in the `ProviderConfig`, usually a minor line such as `v3.5`. The provider may update this field when the version reaches its end of life, see [Version update strategy](#version-update-strategy). |
 | `spec.exposure`          | object | Optional external exposure of the Argo CD server. Its presence enables exposure.      |
 | `spec.exposure.host`     | string | Sub-domain label (e.g. `argocd`) or a fully-qualified domain name. A bare label is completed with the shoot's root domain, derived from the MCP apiserver host. |
 | `spec.exposure.allowedIPs` | array | Optional CIDR ranges allowed to reach the LoadBalancer. Empty means all sources. Invalid CIDRs are rejected. |
 | `spec.vaultPlugin.enabled` | bool | Enable/Disable Argo CD Vault Plugin.                                                  |
 | `status.endpoint`        | string | The externally reachable URL, published only once exposure is provisioned and ready.  |
+| `status.version`         | string | The Argo CD version that is running (the image tag of the selected `ProviderConfig` version, e.g. `v3.5.6`). Set once the release is ready; it keeps its value while an upgrade is in progress or has failed. |
 | `spec.values`            | object | Optional inline Helm values merged below operator-managed values. |
 | `spec.valuesFrom`        | array | Optional list of ConfigMaps or Secrets that supply Helm values. |
 | `spec.valuesFrom[].kind` | string | Type of the referent. Must be `ConfigMap` or `Secret`. |
@@ -180,60 +181,74 @@ spec:
 | `spec.versions[].chartUrl`        | string   | OCI registry URL for the Helm chart.                                    |
 | `spec.versions[].chartPullSecret` | string   | Secret name for chart registry authentication.                          |
 | `spec.versions[].values`          | object   | Custom Helm values for the Argo CD deployment.                          |
-| `spec.versions[].endOfLife`       | string   | Optional end-of-life date of the version's minor line, format `dd.mm.yyyy` (e.g. `15.01.2027`). See [Version update strategy](#version-update-strategy). |
+| `spec.versions[].endOfLife`       | string   | Optional end-of-life date of the version, format `dd.mm.yyyy` (e.g. `15.01.2027`). See [Version update strategy](#version-update-strategy). |
 
 For private chart registries, set `spec.versions[].chartPullSecret` to a Secret in the controller namespace; it is referenced by the Flux `OCIRepository` to pull the chart. Image locations and image pull secrets can be adjusted via `spec.versions[].values`, which are passed directly to the managed `HelmRelease`.
 
 ## Version update strategy
 
-The provider keeps running Argo CD instances on supported versions. The operator decides which versions are offered and when a version line reaches its end of life. The provider applies that to every tenant.
+The operator offers Argo CD **minor lines** such as `v3.5` in the `ProviderConfig`. Tenants ask for a line (`spec.version: v3.5`). The operator ships patch updates by changing the entry; the provider moves tenants to a newer line only when the old one reaches its end of life.
 
 | Rule | What happens |
 | ---- | ------------ |
-| Patch versions are updated automatically. | The provider installs the newest patch that the `ProviderConfig` lists for the tenant's minor line and writes it into `spec.version`, e.g. `v3.5.4` becomes `v3.5.6`. It never installs a lower patch. |
-| Minor versions are not updated automatically before their end of life. | A newer minor in the `ProviderConfig` alone changes nothing. |
-| Tenants are notified before the end of life. | When the operator sets `endOfLife` on a minor line, every tenant on that line sees a permanent banner with the date in the Argo CD UI. |
-| From the end-of-life date on, the instance is upgraded. | From 00:00 UTC on that date, the provider moves the instance to the lowest higher minor line **without** an `endOfLife` date (this may be a new major version), using its newest patch, and writes it into `spec.version`. It never downgrades. |
+| Patch versions are updated by the operator. | The entry `v3.5` carries `chartVersion` and `values.global.image.tag` (e.g. `v3.5.6`). Changing them updates every tenant on `v3.5` through Flux. `spec.version` stays `v3.5`; the running version is shown in `status.version`. |
+| Minor versions are not updated automatically before their end of life. | A newer line in the `ProviderConfig` alone changes nothing. |
+| Tenants are notified before the end of life. | When the operator sets `endOfLife` on a line, every tenant on that line sees a permanent banner with the date in the Argo CD UI. |
+| From the end-of-life date on, the instance is upgraded. | From 00:00 UTC on that date, the provider moves the instance to the lowest higher line **without** an `endOfLife` date (this may be a new major version) and writes it into `spec.version`. It never downgrades. |
 
-Version strings such as `v3.5.4` are compared as `MAJOR.MINOR.PATCH`; the `v` prefix is optional. Other strings (e.g. `v3.5.4-rc1`) only match exactly and are never chosen automatically.
+Only versions of the form `vMAJOR.MINOR` (the `v` is optional) are moved automatically. Other strings, for example a full version such as `v3.5.4`, still work as exact matches and show the banner, but they are never chosen as an upgrade target and never moved. Use one entry per minor line.
 
 ### Operator process
 
-1. **New patch:** change the entry (e.g. `v3.5.1` to `v3.5.2`) or add a new one. Tenants on that minor line move to it on the next reconcile.
-2. **End of life:** set `endOfLife: "dd.mm.yyyy"` on the minor line. One entry is enough; if entries of the same line have different dates, the earliest applies. Choose the date to give tenants enough time (e.g. one month or more).
-3. Before the date, make sure a higher minor line **without** an `endOfLife` date is offered. Otherwise the upgrade is blocked: the instance keeps running on its version and the banner stays.
-4. Keep the entries of the ending line until all tenants have moved. Deleting them does not move anyone: tenants still on that line get `InvalidVersion` and keep running.
-5. To cancel, remove the date. The banner disappears and no upgrade happens. An upgrade that already happened is not undone.
+1. **New patch:** edit the entry of the line: set the new `chartVersion` and the new `values.global.image.tag` (e.g. `v3.5.2`) together. Tenants on that line move to it on the next reconcile.
+2. **Faulty patch:** put the previous `chartVersion` and image tag back into the entry. Flux rolls the release back.
+3. **End of life:** set `endOfLife: "dd.mm.yyyy"` on the entry of the line. Choose the date to give tenants enough time (e.g. one month or more).
+4. Before the date, make sure a higher line **without** an `endOfLife` date is offered. Otherwise the upgrade is blocked: the instance keeps running on its version and the banner stays.
+5. Keep the entry of the ending line until all tenants have moved. Deleting it does not move anyone: tenants still on that line get `InvalidVersion` and keep running.
+6. To cancel, remove the date. The banner disappears and no upgrade happens. An upgrade that already happened is not undone.
 
 ```yaml
 spec:
   versions:
-    - version: v3.5.1
+    - version: v3.5
       chartVersion: "10.4.0"
       endOfLife: "15.01.2027"
-    - version: v3.6.2
+      values:
+        global:
+          image:
+            repository: quay.io/argoproj/argocd
+            tag: v3.5.4
+    - version: v3.6
       chartVersion: "10.18.4"
+      values:
+        global:
+          image:
+            repository: quay.io/argoproj/argocd
+            tag: v3.6.2
 ```
+
+When the vault plugin is enabled, the plugin sidecars use `values.global.image.tag` as image tag. Set it on every entry; without it the entry's `version` is used as the tag, which only works for full versions such as `v3.5.4`.
 
 ### Tenant process
 
-1. When your version line has an end-of-life date, the Argo CD UI shows a banner with the date.
+1. When your version has an end-of-life date, the Argo CD UI shows a banner with the date.
 2. Update `spec.version` to a supported version before that date. Review the upstream upgrade notes first, especially for a new major version.
 3. If you do nothing, the provider upgrades the instance on that date and writes the new version into `spec.version`.
 
 The date is the same for all tenants and nothing is stored per tenant. A new instance created on an ending line before the date runs normally with the banner; after the date it is installed directly on the successor.
 
-If the `ArgoCD` resource is managed by GitOps, also update `spec.version` in Git. After the date, a restored old version is upgraded again at once, so Git and the provider keep overwriting each other until Git is updated. The provider patches only `spec.version` and never overwrites a concurrent change.
+The provider only writes `spec.version` for this end-of-life move. If the `ArgoCD` resource is managed by GitOps, also update `spec.version` in Git. After the date, a restored old line is upgraded again at once, so Git and the provider keep overwriting `spec.version` until Git is updated; the running instance stays on the successor. The provider patches only `spec.version` and never overwrites a concurrent change.
 
 ### Status reasons
 
 | `Ready` reason | Meaning |
 | -------------- | ------- |
-| `UpgradeFailed` | Failed. Flux could not complete the upgrade and rolled back to the previous version after its retries. `spec.version` keeps the target. The `ArgoCD` resource is never deleted because of this. |
-| `InvalidVersion` | Failed. The requested minor line is not offered. A running instance is left unchanged. |
+| `UpgradeFailed` | Failed. Flux could not complete the upgrade and rolled back to the previous version after its retries. `status.version` keeps the running version. The `ArgoCD` resource is never deleted because of this. |
+| `InstallFailed` | Failed. Flux could not complete the first install after its retries. |
+| `InvalidVersion` | Failed. The requested version is not offered. A running instance is left unchanged. |
 | `InvalidProviderConfig` | Failed. An `endOfLife` value is not a valid date (e.g. `31.02.2027`). |
 
-After `UpgradeFailed`, the operator fixes the cause (chart, values or credentials) and asks Flux to retry, for example with `flux reconcile helmrelease argocd -n <tenant-namespace> --reset`. Publishing a newer patch also makes Flux retry. Image pull secrets of the previous version are kept until the new version is ready, so a rollback can still pull its images.
+After `UpgradeFailed`, the operator fixes the cause (chart, values or credentials) or puts the previous patch back into the entry; a changed entry makes Flux retry. Without a change, ask Flux to retry, for example with `flux reconcile helmrelease argocd -n <tenant-namespace> --reset`. Image pull secrets of the previous version are kept until the new version is ready, so a rollback can still pull its images.
 
 ## API Stability
 

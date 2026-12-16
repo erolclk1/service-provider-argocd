@@ -31,7 +31,9 @@ const DefaultPollInterval = time.Minute
 // ArgoCDSpec defines the desired state of ArgoCD.
 type ArgoCDSpec struct {
 	// Version selects which ArgoCD version to install. The value must match one
-	// of the versions declared in the ProviderConfig's spec.versions list.
+	// of the versions declared in the ProviderConfig's spec.versions list, e.g.
+	// a minor line such as "v3.5". The provider may update this field when the
+	// version reaches its end of life.
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	Version string `json:"version"`
@@ -145,6 +147,13 @@ type ArgoCDStatus struct {
 	// ready.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// Version is the Argo CD image tag that is running (global.image.tag of
+	// the selected ProviderConfig version, e.g. "v3.5.6"). It is set once the
+	// release is ready and keeps its value while an upgrade is in progress or
+	// has failed.
+	// +optional
+	Version string `json:"version,omitempty"`
 }
 
 // ArgoCD is the Schema for the argocds API

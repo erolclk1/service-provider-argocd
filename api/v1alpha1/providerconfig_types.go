@@ -164,9 +164,13 @@ type ExposurePolicy struct {
 
 // ArgoCDVersion defines a version of ArgoCD that can be installed.
 type ArgoCDVersion struct {
-	// Version is the ArgoCD version to install.
-	// This value is compared with ArgoCD.Spec.Version to define the available
-	// versions and the deployment artifacts of a version.
+	// Version is the ArgoCD version to install. It is compared with
+	// ArgoCD.Spec.Version (exact match) to define the available versions and
+	// the deployment artifacts of a version.
+	//
+	// Use a minor line such as "v3.5". Patch updates are then done by changing
+	// chartVersion and values.global.image.tag of this entry; all tenants on
+	// the line follow.
 	// +required
 	Version string `json:"version"`
 
@@ -201,12 +205,13 @@ type ArgoCDVersion struct {
 	// +optional
 	Values *apiextensionsv1.JSON `json:"values,omitempty"`
 
-	// EndOfLife is the end-of-life date of this version's minor line, in the
-	// format dd.mm.yyyy (e.g. "15.01.2027"). While it is set, tenants see a
-	// banner in the Argo CD UI with this date. From 00:00 UTC on that day,
-	// they are upgraded automatically to the lowest higher minor line that
-	// has no end-of-life date. If entries of the same minor line have
-	// different dates, the earliest one applies.
+	// EndOfLife is the end-of-life date of this version, in the format
+	// dd.mm.yyyy (e.g. "15.01.2027"). While it is set, tenants on this version
+	// see a banner in the Argo CD UI with this date. From 00:00 UTC on that
+	// day, they are upgraded automatically to the lowest higher minor line
+	// that has no end-of-life date. Automatic upgrades only work for versions
+	// of the form "vMAJOR.MINOR" (e.g. "v3.5"); other version strings keep
+	// the banner but are never moved.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^(0[1-9]|[12][0-9]|3[01])\.(0[1-9]|1[0-2])\.[0-9]{4}$`
 	EndOfLife string `json:"endOfLife,omitempty"`

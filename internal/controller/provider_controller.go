@@ -173,7 +173,8 @@ func (r *ArgoCDReconciler) resolveVersion(ctx context.Context, obj *apiv1alpha1.
 
 // waitForRelease checks the Flux release. stop is true while it is not ready
 // or has failed; res and err are then what the reconcile returns. Once ready,
-// it prunes the pull secrets the previous version needed.
+// it prunes the pull secrets the previous version needed and reports the
+// running version in the status.
 func waitForRelease(ctx context.Context, provisioner *argocd.Provisioner, obj *apiv1alpha1.ArgoCD, version apiv1alpha1.ArgoCDVersion) (ctrl.Result, bool, error) {
 	log := logf.FromContext(ctx)
 
@@ -207,6 +208,7 @@ func waitForRelease(ctx context.Context, provisioner *argocd.Provisioner, obj *a
 		log.Error(err, "failed to prune image pull secrets")
 		return ctrl.Result{}, true, err
 	}
+	obj.Status.Version = argocd.ImageTag(version.Values)
 	return ctrl.Result{}, false, nil
 }
 

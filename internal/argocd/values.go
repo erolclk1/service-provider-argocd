@@ -179,12 +179,42 @@ func mergeVaultPlugin(values map[string]any, vaultPlugin vaultPluginValues, vers
 	if err != nil {
 		return fmt.Errorf("loading vault plugin values: %w", err)
 	}
-	vaultFragment, err := vaultPluginFragment(vaultPlugin, repository, version)
+	// The ProviderConfig version is a minor line such as "v3.5", which is not
+	// an image tag. The tag comes from values.global.image.tag; the version
+	// is only the fallback for entries that do not set it.
+	tag := globalImageTag(values)
+	if tag == "" {
+		tag = version
+	}
+	vaultFragment, err := vaultPluginFragment(vaultPlugin, repository, tag)
 	if err != nil {
 		return fmt.Errorf("loading vault plugin values: %w", err)
 	}
 	deepMerge(values, vaultFragment)
 	return nil
+}
+
+// globalImageTag returns global.image.tag from the operator-supplied values
+// map, or "" if it is not set to a string.
+func globalImageTag(values map[string]any) string {
+	global, _ := values["global"].(map[string]any)
+	image, _ := global["image"].(map[string]any)
+	tag, _ := image["tag"].(string)
+	return tag
+}
+
+// ImageTag returns values.global.image.tag from the operator-supplied Helm
+// values of a ProviderConfig version, or "" if it is not set. It is the Argo CD
+// version that actually runs, reported in the ArgoCD status.
+func ImageTag(values *apiextensionsv1.JSON) string {
+	if values == nil || len(values.Raw) == 0 {
+		return ""
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(values.Raw, &parsed); err != nil {
+		return ""
+	}
+	return globalImageTag(parsed)
 }
 
 // globalImageRepository extracts global.image.repository from the
@@ -215,12 +245,12 @@ func globalImageRepository(values map[string]any) (string, error) {
 // an untyped map suitable for deep-merging into the HelmRelease values.
 // The open-source bundle is used when vaultPlugin.openSource is true, otherwise
 // the internal bundle is used. The YAML is first rendered as a Go template
-// using the requested ArgoCD version so that {{ .Values.global.image.repository }}
+// using the Argo CD image tag so that {{ .Values.global.image.repository }}
 // and {{ .Values.global.image.tag }} references are resolved before parsing.
 // The ProviderConfig-supplied AVP image coordinates are exposed as
 // {{ .VaultPlugin.Registry }} and {{ .VaultPlugin.Tag }} so the internal
 // bundle can pin the avp-binary initContainer image.
-func vaultPluginFragment(vaultPlugin vaultPluginValues, repository, version string) (map[string]any, error) {
+func vaultPluginFragment(vaultPlugin vaultPluginValues, repository, tag string) (map[string]any, error) {
 	source := argocdVaultInternalYAML
 	if vaultPlugin.openSource {
 		source = argocdVaultOpenSourceYAML
@@ -238,7 +268,7 @@ func vaultPluginFragment(vaultPlugin vaultPluginValues, repository, version stri
 			"global": map[string]any{
 				"image": map[string]any{
 					"repository": repository,
-					"tag":        version,
+					"tag":        tag,
 				},
 			},
 		},

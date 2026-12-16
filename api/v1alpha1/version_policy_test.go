@@ -14,95 +14,51 @@ func v(version, endOfLife string) ArgoCDVersion {
 	return ArgoCDVersion{Version: version, ChartVersion: "chart-" + version, EndOfLife: endOfLife}
 }
 
-func TestParseVersion(t *testing.T) {
+func TestParseMinorLine(t *testing.T) {
 	tests := []struct {
 		in   string
-		want semVersion
+		want minorLine
 		ok   bool
 	}{
-		{"v3.5.4", semVersion{3, 5, 4}, true},
-		{"3.5.4", semVersion{3, 5, 4}, true},
-		{"v10.0.12", semVersion{10, 0, 12}, true},
-		{"v3.5", semVersion{}, false},
-		{"v3.5.4-rc1", semVersion{}, false},
-		{"v3.5.x", semVersion{}, false},
-		{"v3.05.4", semVersion{}, false},
-		{"", semVersion{}, false},
+		{"v3.5", minorLine{3, 5}, true},
+		{"3.5", minorLine{3, 5}, true},
+		{"v10.0", minorLine{10, 0}, true},
+		{"v3.5.4", minorLine{}, false},
+		{"v3", minorLine{}, false},
+		{"v3.x", minorLine{}, false},
+		{"v3.05", minorLine{}, false},
+		{"v3.5-rc1", minorLine{}, false},
+		{"", minorLine{}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
-			got, ok := parseVersion(tt.in)
+			got, ok := parseMinorLine(tt.in)
 			if ok != tt.ok || got != tt.want {
-				t.Fatalf("parseVersion(%q) = %v, %v; want %v, %v", tt.in, got, ok, tt.want, tt.ok)
+				t.Fatalf("parseMinorLine(%q) = %v, %v; want %v, %v", tt.in, got, ok, tt.want, tt.ok)
 			}
 		})
 	}
 }
 
-func TestMinorLine(t *testing.T) {
-	if got, ok := MinorLine("3.6.1"); !ok || got != "v3.6" {
-		t.Fatalf("MinorLine(3.6.1) = %q, %v; want v3.6, true", got, ok)
-	}
-	if _, ok := MinorLine("latest"); ok {
-		t.Fatal("MinorLine(latest) should fail")
-	}
-}
-
-func TestLatestPatch(t *testing.T) {
-	pc := pcWith(
-		v("v3.5.4", ""),
-		v("v3.5.6", ""),
-		v("v3.6.0", ""),
-		v("v3.6.2", ""),
-		v("custom-build", ""),
-	)
-	tests := []struct {
-		name      string
-		requested string
-		want      string
-		ok        bool
-	}{
-		{"rolls to newest patch", "v3.5.4", "v3.5.6", true},
-		{"already newest", "v3.5.6", "v3.5.6", true},
-		{"requested patch no longer listed", "v3.5.5", "v3.5.6", true},
-		{"no prefix in request", "3.6.0", "v3.6.2", true},
-		{"never downgrades a patch", "v3.5.9", "", false},
-		{"unknown minor", "v3.7.0", "", false},
-		{"unparseable uses exact match", "custom-build", "custom-build", true},
-		{"unparseable without match", "v3.5", "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := pc.LatestPatch(tt.requested)
-			if ok != tt.ok || got.Version != tt.want {
-				t.Fatalf("LatestPatch(%q) = %q, %v; want %q, %v", tt.requested, got.Version, ok, tt.want, tt.ok)
-			}
-		})
-	}
-}
-
-func TestEndOfLife(t *testing.T) {
+func TestEndOfLifeDate(t *testing.T) {
 	jan15 := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name    string
-		pc      *ProviderConfig
-		version string
+		in      string
 		want    time.Time
 		found   bool
 		wantErr bool
 	}{
-		{"no date", pcWith(v("v3.5.4", ""), v("v3.5.6", "")), "v3.5.4", time.Time{}, false, false},
-		{"date on one entry applies to the line", pcWith(v("v3.5.4", ""), v("v3.5.6", "15.01.2027")), "v3.5.1", jan15, true, false},
-		{"earliest date wins", pcWith(v("v3.5.4", "20.02.2027"), v("v3.5.6", "15.01.2027")), "v3.5.6", jan15, true, false},
-		{"other line has a date", pcWith(v("v3.5.4", ""), v("v3.6.0", "15.01.2027")), "v3.5.4", time.Time{}, false, false},
-		{"invalid calendar date", pcWith(v("v3.5.4", "31.02.2027")), "v3.5.4", time.Time{}, false, true},
-		{"unparseable version", pcWith(v("v3.5.4", "15.01.2027")), "custom", time.Time{}, false, false},
+		{"no date", "", time.Time{}, false, false},
+		{"valid date is 00:00 UTC", "15.01.2027", jan15, true, false},
+		{"invalid calendar date", "31.02.2027", time.Time{}, false, true},
+		{"wrong format", "2027-01-15", time.Time{}, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, found, err := tt.pc.EndOfLife(tt.version)
+			got, found, err := v("v3.5", tt.in).EndOfLifeDate()
 			if (err != nil) != tt.wantErr || found != tt.found || !got.Equal(tt.want) {
-				t.Fatalf("EndOfLife(%q) = %v, %v, %v; want %v, %v, err=%v", tt.version, got, found, err, tt.want, tt.found, tt.wantErr)
+				t.Fatalf("EndOfLifeDate(%q) = %v, %v, %v; want %v, %v, err=%v", tt.in, got, found, err, tt.want, tt.found, tt.wantErr)
 			}
 		})
 	}
@@ -117,49 +73,62 @@ func TestClosestSupportedUpgrade(t *testing.T) {
 		ok      bool
 	}{
 		{
-			name:    "next minor, newest patch",
-			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.0", ""), v("v3.6.2", ""), v("v3.7.1", "")),
-			current: "v3.5.6",
-			want:    "v3.6.2",
+			name:    "next minor",
+			pc:      pcWith(v("v3.5", "01.01.2027"), v("v3.6", ""), v("v3.7", "")),
+			current: "v3.5",
+			want:    "v3.6",
 			ok:      true,
 		},
 		{
 			name:    "skips minor with end-of-life date",
-			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.2", "01.01.2027"), v("v3.7.1", "")),
-			current: "v3.5.6",
-			want:    "v3.7.1",
+			pc:      pcWith(v("v3.5", "01.01.2027"), v("v3.6", "01.01.2027"), v("v3.7", "")),
+			current: "v3.5",
+			want:    "v3.7",
+			ok:      true,
+		},
+		{
+			name:    "lowest higher line, whatever the list order",
+			pc:      pcWith(v("v3.8", ""), v("v3.5", "01.01.2027"), v("v3.7", "")),
+			current: "v3.5",
+			want:    "v3.7",
+			ok:      true,
+		},
+		{
+			name:    "minor 10 is higher than minor 9",
+			pc:      pcWith(v("v3.9", "01.01.2027"), v("v3.10", "")),
+			current: "v3.9",
+			want:    "v3.10",
 			ok:      true,
 		},
 		{
 			name:    "crosses major",
-			pc:      pcWith(v("v3.7.1", "01.01.2027"), v("v4.0.3", ""), v("v4.1.0", "")),
-			current: "v3.7.1",
-			want:    "v4.0.3",
+			pc:      pcWith(v("v3.7", "01.01.2027"), v("v4.0", ""), v("v4.1", "")),
+			current: "v3.7",
+			want:    "v4.0",
 			ok:      true,
 		},
 		{
 			name:    "never downgrades",
-			pc:      pcWith(v("v3.4.9", ""), v("v3.5.6", "01.01.2027")),
-			current: "v3.5.6",
+			pc:      pcWith(v("v3.4", ""), v("v3.5", "01.01.2027")),
+			current: "v3.5",
 			ok:      false,
 		},
 		{
 			name:    "no supported successor",
-			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.2", "01.01.2027")),
-			current: "v3.5.6",
+			pc:      pcWith(v("v3.5", "01.01.2027"), v("v3.6", "01.01.2027")),
+			current: "v3.5",
 			ok:      false,
 		},
 		{
-			name:    "a date on any entry excludes the whole line",
-			pc:      pcWith(v("v3.5.6", "01.01.2027"), v("v3.6.0", ""), v("v3.6.2", "01.06.2027"), v("v3.7.1", "")),
-			current: "v3.5.6",
-			want:    "v3.7.1",
-			ok:      true,
+			name:    "entries that are not a minor line are never chosen",
+			pc:      pcWith(v("v3.5", "01.01.2027"), v("v3.6.2", ""), v("custom", "")),
+			current: "v3.5",
+			ok:      false,
 		},
 		{
-			name:    "unparseable current",
-			pc:      pcWith(v("v3.6.2", "")),
-			current: "custom",
+			name:    "current is not a minor line",
+			pc:      pcWith(v("v3.6", "")),
+			current: "v3.5.4",
 			ok:      false,
 		},
 	}
