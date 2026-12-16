@@ -164,7 +164,7 @@ func bannerFragment(message string) map[string]any {
 		"configs": map[string]any{
 			"cm": map[string]any{
 				"ui.bannercontent":   message,
-				"ui.bannerpermanent": "true",
+				"ui.bannerpermanent": valueTrue,
 				"ui.bannerposition":  "top",
 			},
 		},
