@@ -283,6 +283,30 @@ func TestCreateOrUpdate_FailedUpgradeKeepsCR(t *testing.T) {
 	}
 }
 
+func TestCreateOrUpdate_StaleReadyConditionIsNotReady(t *testing.T) {
+	// Flux has not looked at the new spec yet: Ready=True belongs to generation 1.
+	stale := hrReady
+	stale.ObservedGeneration = 1
+	env := newTestEnv(t, newCR("v3.5.6"), stale)
+	hr := &helmv2.HelmRelease{}
+	key := client.ObjectKey{Namespace: testTenantNamespace, Name: "argocd"}
+	if err := env.platform.Get(context.Background(), key, hr); err != nil {
+		t.Fatal(err)
+	}
+	hr.Generation = 2
+	if err := env.platform.Update(context.Background(), hr); err != nil {
+		t.Fatal(err)
+	}
+
+	obj, err := env.reconcile(pcWith(testVersion("v3.5.6", "10.4.2", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := readyCond(obj); c == nil || c.Status == metav1.ConditionTrue {
+		t.Errorf("Ready condition = %+v, want not Ready until Flux observed the new spec", c)
+	}
+}
+
 func TestCreateOrUpdate_InvalidProviderConfig(t *testing.T) {
 	env := newTestEnv(t, newCR("v3.5.4"), hrReady)
 	pc := pcWith(testVersion("v3.5.4", "10.4.0", "31.02.2027"), testVersion("v3.5.6", "10.4.2", ""))

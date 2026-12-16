@@ -721,42 +721,67 @@ func TestCountUserArgoCDResources_NoResources(t *testing.T) {
 // ── Ready ─────────────────────────────────────────────────────────────────────
 
 func TestReady(t *testing.T) {
-	cond := func(typ string, status metav1.ConditionStatus, reason, msg string) metav1.Condition {
-		return metav1.Condition{Type: typ, Status: status, Reason: reason, Message: msg, LastTransitionTime: metav1.Now()}
+	// cond builds a condition observed at the given HelmRelease generation.
+	cond := func(gen int64, typ string, status metav1.ConditionStatus, reason, msg string) metav1.Condition {
+		return metav1.Condition{Type: typ, Status: status, Reason: reason, Message: msg, ObservedGeneration: gen, LastTransitionTime: metav1.Now()}
 	}
 	tests := []struct {
 		name        string
+		generation  int64
+		action      helmv2.ReleaseAction
 		conditions  []metav1.Condition
 		wantReady   bool
 		wantFailed  bool
 		wantInstall bool
 	}{
-		{name: "no conditions yet"},
+		{name: "no conditions yet", generation: 1},
 		{
 			name:       "ready",
-			conditions: []metav1.Condition{cond(fluxmeta.ReadyCondition, metav1.ConditionTrue, "UpgradeSucceeded", "ok")},
+			generation: 1,
+			conditions: []metav1.Condition{cond(1, fluxmeta.ReadyCondition, metav1.ConditionTrue, "UpgradeSucceeded", "ok")},
 			wantReady:  true,
 		},
 		{
-			name:       "upgrade failed, Flux still retrying",
-			conditions: []metav1.Condition{cond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.RollbackSucceededReason, "rolled back")},
+			name:       "stale Ready=True from the previous spec is not ready",
+			generation: 2,
+			conditions: []metav1.Condition{cond(1, fluxmeta.ReadyCondition, metav1.ConditionTrue, "UpgradeSucceeded", "ok")},
 		},
 		{
-			name: "upgrade failed, retries exhausted",
+			name:       "upgrade failed, Flux still retrying",
+			generation: 1,
+			conditions: []metav1.Condition{cond(1, fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.RollbackSucceededReason, "rolled back")},
+		},
+		{
+			name:       "upgrade failed, retries exhausted",
+			generation: 1,
+			action:     helmv2.ReleaseActionUpgrade,
 			conditions: []metav1.Condition{
-				cond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.UpgradeFailedReason, "upgrade failed"),
-				cond(fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
+				cond(1, fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.RollbackSucceededReason, "rolled back"),
+				cond(1, fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
 			},
 			wantFailed: true,
 		},
 		{
-			name: "first install failed, retries exhausted",
+			// After a failed install Flux remediates with an uninstall, so the
+			// Ready reason is UninstallSucceeded, not InstallFailed.
+			name:       "first install failed, retries exhausted",
+			generation: 1,
+			action:     helmv2.ReleaseActionInstall,
 			conditions: []metav1.Condition{
-				cond(fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.InstallFailedReason, "install failed"),
-				cond(fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
+				cond(1, fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.UninstallSucceededReason, "uninstalled"),
+				cond(1, fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
 			},
 			wantFailed:  true,
 			wantInstall: true,
+		},
+		{
+			name:       "stale Stalled=True from the previous spec is ignored",
+			generation: 2,
+			action:     helmv2.ReleaseActionUpgrade,
+			conditions: []metav1.Condition{
+				cond(1, fluxmeta.ReadyCondition, metav1.ConditionFalse, helmv2.UpgradeFailedReason, "upgrade failed"),
+				cond(1, fluxmeta.StalledCondition, metav1.ConditionTrue, "RetriesExceeded", "retries exhausted"),
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -766,8 +791,8 @@ func TestReady(t *testing.T) {
 				t.Fatal(err)
 			}
 			hr := &helmv2.HelmRelease{
-				ObjectMeta: metav1.ObjectMeta{Name: helmReleaseName, Namespace: testTenantNS},
-				Status:     helmv2.HelmReleaseStatus{Conditions: tt.conditions},
+				ObjectMeta: metav1.ObjectMeta{Name: helmReleaseName, Namespace: testTenantNS, Generation: tt.generation},
+				Status:     helmv2.HelmReleaseStatus{Conditions: tt.conditions, LastAttemptedReleaseAction: tt.action},
 			}
 			fc := fake.NewClientBuilder().WithScheme(s).WithObjects(hr).Build()
 

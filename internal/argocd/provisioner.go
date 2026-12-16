@@ -222,6 +222,13 @@ func (e *ReleaseFailedError) Error() string {
 // signals that ArgoCD has been successfully installed on the MCP. While Flux
 // is still retrying it reports not ready; once Flux has stalled it returns a
 // *ReleaseFailedError.
+//
+// Flux conditions are only trusted when they were written for the current
+// spec (condition.observedGeneration == metadata.generation). Right after the
+// controller updated the HelmRelease, the status still describes the previous
+// spec: a stale Ready=True would mark an unfinished upgrade as done (and let
+// the old image pull secrets be pruned), a stale Stalled=True would report an
+// old failure for a spec that Flux has not looked at yet.
 func (p *Provisioner) Ready(ctx context.Context) (bool, string, error) {
 	hr := &helmv2.HelmRelease{}
 	key := client.ObjectKey{Name: helmReleaseName, Namespace: p.tenantNamespace}
@@ -229,19 +236,27 @@ func (p *Provisioner) Ready(ctx context.Context) (bool, string, error) {
 		return false, "", fmt.Errorf("getting HelmRelease: %w", err)
 	}
 
-	if stalled := conditions.Get(hr, fluxmeta.StalledCondition); stalled != nil && stalled.Status == metav1.ConditionTrue {
+	current := func(conditionType string) *metav1.Condition {
+		if c := conditions.Get(hr, conditionType); c != nil && c.ObservedGeneration == hr.Generation {
+			return c
+		}
+		return nil
+	}
+
+	if stalled := current(fluxmeta.StalledCondition); stalled != nil && stalled.Status == metav1.ConditionTrue {
 		msg := stalled.Message
-		ready := conditions.Get(hr, fluxmeta.ReadyCondition)
-		if ready != nil && ready.Message != "" {
+		if ready := current(fluxmeta.ReadyCondition); ready != nil && ready.Message != "" {
 			msg = ready.Message
 		}
 		return false, "", &ReleaseFailedError{
-			Install: ready != nil && ready.Reason == helmv2.InstallFailedReason,
+			// The Ready reason cannot tell install from upgrade: after a
+			// remediation Flux reports RollbackSucceeded or UninstallSucceeded.
+			Install: hr.Status.LastAttemptedReleaseAction == helmv2.ReleaseActionInstall,
 			Message: msg,
 		}
 	}
 
-	if cond := conditions.Get(hr, fluxmeta.ReadyCondition); cond != nil {
+	if cond := current(fluxmeta.ReadyCondition); cond != nil {
 		return cond.Status == metav1.ConditionTrue, cond.Message, nil
 	}
 	return false, "HelmRelease has not reported readiness yet", nil
