@@ -31,6 +31,7 @@ type ProviderConfigSpec struct {
 	// Each entry describes an installable ArgoCD version and its deployment
 	// artifacts (Helm chart coordinates and values).
 	// +required
+	// +kubebuilder:validation:MaxItems=100
 	Versions []ArgoCDVersion `json:"versions"`
 
 	// PollInterval determines how often to reconcile resources to prevent drift.
@@ -213,7 +214,9 @@ type ArgoCDVersion struct {
 	// of the form "vMAJOR.MINOR" (e.g. "v3.5"); other version strings keep
 	// the banner but are never moved.
 	// +optional
+	// +kubebuilder:validation:MaxLength=10
 	// +kubebuilder:validation:Pattern=`^(0[1-9]|[12][0-9]|3[01])\.(0[1-9]|1[0-2])\.[0-9]{4}$`
+	// +kubebuilder:validation:XValidation:rule="timestamp(self.substring(6, 10) + '-' + self.substring(3, 5) + '-' + self.substring(0, 2) + 'T00:00:00Z') > timestamp('1970-01-01T00:00:00Z')",message="endOfLife must be an existing calendar date (dd.mm.yyyy) from the year 1970 on, e.g. 15.01.2027"
 	EndOfLife string `json:"endOfLife,omitempty"`
 }
 

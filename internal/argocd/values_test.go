@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,7 +164,7 @@ func nestedString(t *testing.T, m map[string]any, keys ...string) string {
 }
 
 func TestBuildValues_EmptyNoCA(t *testing.T) {
-	got, err := buildValues(nil, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(nil, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func TestBuildValues_CAOnly(t *testing.T) {
 	const host = "git.example.com"
 	pem := testCertPEM(t, "test-ca", host)
 
-	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +202,7 @@ func TestBuildValues_CAPreservesBaseValues(t *testing.T) {
 		},
 	})
 
-	got, err := buildValues(base, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(base, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +236,7 @@ func TestBuildValues_ExposureAndCA(t *testing.T) {
 		CertPurpose: "managed",
 	}
 
-	got, err := buildValues(nil, nil, exposure, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(nil, nil, exposure, pem, vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +259,7 @@ func TestBuildValues_CAMultipleHosts(t *testing.T) {
 	hosts := []string{"git.example.com", "registry.example.com"}
 	pem := testCertPEM(t, "test-ca", hosts...)
 
-	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +278,7 @@ func TestBuildValues_CAFallsBackToCommonName(t *testing.T) {
 	const cn = "git.internal"
 	pem := testCertPEM(t, cn)
 
-	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestBuildValues_CAFallsBackToCommonName(t *testing.T) {
 }
 
 func TestBuildValues_CAUnparseableIsError(t *testing.T) {
-	_, err := buildValues(nil, nil, ExposureValues{}, "-----BEGIN CERTIFICATE-----\nMIItest\n-----END CERTIFICATE-----\n", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	_, err := buildValues(nil, nil, ExposureValues{}, "-----BEGIN CERTIFICATE-----\nMIItest\n-----END CERTIFICATE-----\n", vaultPluginValues{enabled: false}, "")
 	if err == nil {
 		t.Fatal("expected an error for an unparseable CA cert, got nil")
 	}
@@ -300,7 +301,7 @@ func TestBuildValues_CANoUsableHostIsError(t *testing.T) {
 	// A cert with neither SAN nor a hostname-shaped Common Name cannot key the
 	// trusted-certificate ConfigMap, so it must surface as an error.
 	pem := testCertPEM(t, "ACME Corporate Root CA")
-	_, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "v3.5.4", "")
+	_, err := buildValues(nil, nil, ExposureValues{}, pem, vaultPluginValues{enabled: false}, "")
 	if err == nil {
 		t.Fatal("expected an error when the cert has no usable hostname, got nil")
 	}
@@ -309,7 +310,7 @@ func TestBuildValues_CANoUsableHostIsError(t *testing.T) {
 func TestBuildValues_NoCARegressionBaseOnly(t *testing.T) {
 	base := rawValues(t, map[string]any{"server": map[string]any{"replicas": 2}})
 
-	got, err := buildValues(base, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(base, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +741,7 @@ func TestBuildValues_ClientValuesOverriddenByOperator(t *testing.T) {
 		"replicas": float64(3),
 	})
 
-	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +758,7 @@ func TestBuildValues_ClientValuesOverriddenByOperator(t *testing.T) {
 func TestBuildValues_NilClientValues(t *testing.T) {
 	operator := rawValues(t, map[string]any{"replicas": float64(2)})
 
-	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,7 +781,7 @@ func TestBuildValues_OperatorDeepMergesSharedNestedKey(t *testing.T) {
 		"server": map[string]any{"port": float64(443)},
 	})
 
-	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(operator, clientVals, ExposureValues{}, "", vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -808,7 +809,7 @@ func TestBuildValues_Banner(t *testing.T) {
 	})
 	exposure := ExposureValues{Enabled: true, Host: "argocd.example.com"}
 
-	got, err := buildValues(operator, nil, exposure, "", vaultPluginValues{enabled: false}, "v3.5.4", "deprecated!")
+	got, err := buildValues(operator, nil, exposure, "", vaultPluginValues{enabled: false}, "deprecated!")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -831,7 +832,7 @@ func TestBuildValues_NoBanner(t *testing.T) {
 	operator := rawValues(t, map[string]any{
 		"configs": map[string]any{"cm": map[string]any{"ui.bannercontent": "operator banner"}},
 	})
-	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "v3.5.4", "")
+	got, err := buildValues(operator, nil, ExposureValues{}, "", vaultPluginValues{enabled: false}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,46 +845,42 @@ func TestBuildValues_NoBanner(t *testing.T) {
 	}
 }
 
-func TestMergeVaultPlugin_UsesImageTagNotVersion(t *testing.T) {
+func TestMergeVaultPlugin_ImageTag(t *testing.T) {
 	// The ProviderConfig version is a minor line ("v3.5"), which is not an
 	// image tag. The sidecars must use global.image.tag instead.
-	tests := []struct {
-		name    string
-		values  map[string]any
-		version string
-		want    string
-	}{
-		{
-			name:    "tag from values",
-			values:  map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd", "tag": "v3.5.6"}}},
-			version: "v3.5",
-			want:    "quay.io/argoproj/argocd:v3.5.6",
-		},
-		{
-			name:    "no tag in values: falls back to the version",
-			values:  map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd"}}},
-			version: "v3.5.4",
-			want:    "quay.io/argoproj/argocd:v3.5.4",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := mergeVaultPlugin(tt.values, vaultPluginValues{enabled: true, openSource: true, namespace: "argocd", registry: "registry.example/avp", tag: "1.0.0"}, tt.version)
-			if err != nil {
-				t.Fatal(err)
+	vault := vaultPluginValues{enabled: true, openSource: true, namespace: "argocd", registry: "registry.example/avp", tag: "1.0.0"}
+
+	t.Run("tag from values", func(t *testing.T) {
+		values := map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd", "tag": "v3.5.6"}}}
+		if err := mergeVaultPlugin(values, vault); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte(`quay.io/argoproj/argocd:v3.5.6"`)) {
+			t.Error("merged values do not contain the sidecar image with the tag from values")
+		}
+	})
+
+	t.Run("tag that is not a non-empty string is an error", func(t *testing.T) {
+		for _, tag := range []any{"", 3} {
+			values := map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd", "tag": tag}}}
+			err := mergeVaultPlugin(values, vault)
+			if err == nil || !strings.Contains(err.Error(), "global.image.tag must be a non-empty string") {
+				t.Errorf("tag %#v: err = %v, want a non-empty string error", tag, err)
 			}
-			raw, err := json.Marshal(tt.values)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Contains(raw, []byte(tt.want+`"`)) {
-				t.Errorf("merged values do not contain image %q", tt.want)
-			}
-			if tt.version == "v3.5" && bytes.Contains(raw, []byte("argocd:v3.5\"")) {
-				t.Error("sidecar image must not use the minor line as tag")
-			}
-		})
-	}
+		}
+	})
+
+	t.Run("missing tag is an error", func(t *testing.T) {
+		values := map[string]any{"global": map[string]any{"image": map[string]any{"repository": "quay.io/argoproj/argocd"}}}
+		err := mergeVaultPlugin(values, vault)
+		if err == nil || !strings.Contains(err.Error(), "global.image.tag is required") {
+			t.Fatalf("err = %v, want an error about global.image.tag", err)
+		}
+	})
 }
 
 func TestImageTag(t *testing.T) {

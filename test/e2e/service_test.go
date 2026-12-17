@@ -32,10 +32,12 @@ import (
 )
 
 // Test fixtures for the ArgoCD version offered by the ProviderConfig and
-// requested by the ArgoCD resource. Keep these in sync with the chart that is
-// actually published at the given URL.
+// requested by the ArgoCD resource. The version is a minor line; the image tag
+// is the Argo CD version that runs (set in values.global.image.tag). Keep these
+// in sync with the chart that is actually published at the given URL.
 const (
-	testArgoCDVersion      = "v3.5.4"
+	testArgoCDVersion      = "v3.5"
+	testArgoCDImageTag     = "v3.5.4"
 	testArgoCDChartVersion = "10.4.0"
 	testArgoCDChartURL     = "oci://ghcr.io/argoproj/argo-helm/argo-cd"
 	imagesRepo             = "quay.io/argoproj/argocd"
@@ -177,7 +179,7 @@ func TestServiceProvider(t *testing.T) {
 						`{"global":{"imagePullSecrets":[{"name":%q}],"image":{"repository":"%s","tag":"%s"}}}`,
 						imagePullSecretName,
 						imagesRepo,
-						testArgoCDVersion,
+						testArgoCDImageTag,
 					)),
 					}},
 			}

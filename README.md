@@ -227,7 +227,7 @@ spec:
             tag: v3.6.2
 ```
 
-When the vault plugin is enabled, the plugin sidecars use `values.global.image.tag` as image tag. Set it on every entry; without it the entry's `version` is used as the tag, which only works for full versions such as `v3.5.4`.
+When the vault plugin is enabled, the plugin sidecars use `values.global.image.tag` as image tag, so it is required on every entry. Without it the tenant's `ArgoCD` resource fails with `InstallFailed` and a message naming `global.image.tag`.
 
 ### Tenant process
 
@@ -244,9 +244,9 @@ The provider only writes `spec.version` for this end-of-life move. If the `ArgoC
 | `Ready` reason | Meaning |
 | -------------- | ------- |
 | `UpgradeFailed` | Failed. Flux could not complete the upgrade and rolled back to the previous version after its retries. `status.version` keeps the running version. The `ArgoCD` resource is never deleted because of this. |
-| `InstallFailed` | Failed. Flux could not complete the first install after its retries. |
+| `InstallFailed` | Failed. Flux could not complete the first install after its retries, or the Helm values could not be built (for example a missing `global.image.tag` with the vault plugin enabled). |
 | `InvalidVersion` | Failed. The requested version is not offered. A running instance is left unchanged. |
-| `InvalidProviderConfig` | Failed. An `endOfLife` value is not a valid date (e.g. `31.02.2027`). |
+| `InvalidProviderConfig` | Failed. An `endOfLife` value is not a valid date. The CRD rejects impossible dates such as `31.02.2027` when the `ProviderConfig` is applied, so this only happens if the CRD validation was bypassed. |
 
 After `UpgradeFailed`, the operator fixes the cause (chart, values or credentials) or puts the previous patch back into the entry; a changed entry makes Flux retry. Without a change, ask Flux to retry, for example with `flux reconcile helmrelease argocd -n <tenant-namespace> --reset`. Image pull secrets of the previous version are kept until the new version is ready, so a rollback can still pull its images.
 

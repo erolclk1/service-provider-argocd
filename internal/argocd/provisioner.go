@@ -443,7 +443,7 @@ func (p *Provisioner) applyHelmRelease(ctx context.Context, version apiv1alpha1.
 		tag:        p.vaultPluginTag,
 		namespace:  p.mcpNamespace,
 		openSource: p.vaultPluginOpenSource,
-	}, version.Version, p.banner)
+	}, p.banner)
 	if err != nil {
 		return fmt.Errorf("building Helm values: %w", err)
 	}

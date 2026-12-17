@@ -97,7 +97,7 @@ func ImagePullSecretNames(values *apiextensionsv1.JSON) ([]string, error) {
 // banner is the end-of-life warning shown in the Argo CD UI; empty means none.
 // clientValues must be pre-resolved by ResolveClientValues before being passed
 // in. A nil result means "no values", which is a valid input for a HelmRelease.
-func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version, banner string) (*apiextensionsv1.JSON, error) {
+func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, banner string) (*apiextensionsv1.JSON, error) {
 	values := map[string]any{}
 
 	if len(clientValues) > 0 {
@@ -112,7 +112,7 @@ func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]a
 		deepMerge(values, opVals)
 	}
 
-	if err := mergeFragments(values, exposure, caCert, vaultPlugin, version, banner); err != nil {
+	if err := mergeFragments(values, exposure, caCert, vaultPlugin, banner); err != nil {
 		return nil, err
 	}
 
@@ -130,9 +130,9 @@ func buildValues(operatorValues *apiextensionsv1.JSON, clientValues map[string]a
 // mergeFragments layers the vault plugin, exposure, and CA fragments onto
 // values in precedence order. It is factored out of buildValues to keep that
 // function's cyclomatic complexity low.
-func mergeFragments(values map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, version, banner string) error {
+func mergeFragments(values map[string]any, exposure ExposureValues, caCert string, vaultPlugin vaultPluginValues, banner string) error {
 	if vaultPlugin.enabled {
-		if err := mergeVaultPlugin(values, vaultPlugin, version); err != nil {
+		if err := mergeVaultPlugin(values, vaultPlugin); err != nil {
 			return err
 		}
 	}
@@ -174,17 +174,16 @@ func bannerFragment(message string) map[string]any {
 // mergeVaultPlugin resolves the ArgoCD Vault Plugin fragment and deep-merges it
 // into values. It is factored out of buildValues to keep that function's
 // control flow flat.
-func mergeVaultPlugin(values map[string]any, vaultPlugin vaultPluginValues, version string) error {
-	repository, err := globalImageRepository(values)
+func mergeVaultPlugin(values map[string]any, vaultPlugin vaultPluginValues) error {
+	repository, err := globalImageValue(values, "repository")
 	if err != nil {
 		return fmt.Errorf("loading vault plugin values: %w", err)
 	}
 	// The ProviderConfig version is a minor line such as "v3.5", which is not
-	// an image tag. The tag comes from values.global.image.tag; the version
-	// is only the fallback for entries that do not set it.
-	tag := globalImageTag(values)
-	if tag == "" {
-		tag = version
+	// an image tag, so the sidecars take the tag from values.global.image.tag.
+	tag, err := globalImageValue(values, "tag")
+	if err != nil {
+		return fmt.Errorf("loading vault plugin values: %w", err)
 	}
 	vaultFragment, err := vaultPluginFragment(vaultPlugin, repository, tag)
 	if err != nil {
@@ -192,15 +191,6 @@ func mergeVaultPlugin(values map[string]any, vaultPlugin vaultPluginValues, vers
 	}
 	deepMerge(values, vaultFragment)
 	return nil
-}
-
-// globalImageTag returns global.image.tag from the operator-supplied values
-// map, or "" if it is not set to a string.
-func globalImageTag(values map[string]any) string {
-	global, _ := values["global"].(map[string]any)
-	image, _ := global["image"].(map[string]any)
-	tag, _ := image["tag"].(string)
-	return tag
 }
 
 // ImageTag returns values.global.image.tag from the operator-supplied Helm
@@ -214,31 +204,38 @@ func ImageTag(values *apiextensionsv1.JSON) string {
 	if err := json.Unmarshal(values.Raw, &parsed); err != nil {
 		return ""
 	}
-	return globalImageTag(parsed)
+	tag, err := globalImageValue(parsed, "tag")
+	if err != nil {
+		return ""
+	}
+	return tag
 }
 
-// globalImageRepository extracts global.image.repository from the
+// globalImageValue returns the string global.image.<key> from the
 // operator-supplied values map. It returns an error if the key is unset or is
-// present but not a non-empty string, since the argocd-vault.yaml template
-// renders with missingkey=error and must always receive a usable repository.
-func globalImageRepository(values map[string]any) (string, error) {
+// present but not a non-empty string. It is used for "repository" (the
+// argocd-vault.yaml template renders with missingkey=error and must always
+// receive a usable repository) and for "tag" (the vault plugin sidecars run the
+// Argo CD image, and the ProviderConfig version, a minor line such as "v3.5",
+// is not an image tag).
+func globalImageValue(values map[string]any, key string) (string, error) {
 	global, ok := values["global"].(map[string]any)
 	if !ok {
-		return "", fmt.Errorf("global.image.repository is required but global is unset")
+		return "", fmt.Errorf("global.image.%s is required but global is unset", key)
 	}
 	image, ok := global["image"].(map[string]any)
 	if !ok {
-		return "", fmt.Errorf("global.image.repository is required but global.image is unset")
+		return "", fmt.Errorf("global.image.%s is required but global.image is unset", key)
 	}
-	raw, ok := image["repository"]
+	raw, ok := image[key]
 	if !ok {
-		return "", fmt.Errorf("global.image.repository is required but is unset")
+		return "", fmt.Errorf("global.image.%s is required but is unset", key)
 	}
-	repository, ok := raw.(string)
-	if !ok || repository == "" {
-		return "", fmt.Errorf("global.image.repository must be a non-empty string, got %T", raw)
+	value, ok := raw.(string)
+	if !ok || value == "" {
+		return "", fmt.Errorf("global.image.%s must be a non-empty string, got %T", key, raw)
 	}
-	return repository, nil
+	return value, nil
 }
 
 // vaultPluginFragment parses the bundled argocd-vault.yaml and returns it as
